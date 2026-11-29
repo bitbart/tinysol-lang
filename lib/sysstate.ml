@@ -31,6 +31,8 @@ type sysstate = {
   active: addr list; (* set of all active addresses (for debugging) *)
   stipend: int option;       (* Some d iff executing a receive() triggered by transfer,
                                 where d is the length of the callstack when receive() was called *)
+  checkpoints: sysstate list; (* states before the pending low-level calls (innermost first):
+                                 if a low-level call fails, the state is rolled back to its checkpoint *)
 }
 
 (* execution state of a command *)
@@ -62,7 +64,8 @@ let pop_frame (st : sysstate) : sysstate =
 (*                    Restrictions on receive() called by transfer            *)
 (******************************************************************************)
 
-(* transfer forwards only 2300 gas to the receive() of the recipient contract.
+(* transfer forwards only 2300 gas to the receive() of the recipient contract
+   (or to its fallback(), if it has no receive()).
    Tinysol does not count gas units: it abstracts the stipend as follows.
    - Operations that always fail in the EVM with at most 2300 gas revert:
      storage writes (EIP-2200), and calls or transfers that send ETH (they

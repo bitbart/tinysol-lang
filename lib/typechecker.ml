@@ -80,6 +80,8 @@ exception MapInLocalDecl of ide * ide
 exception FunMutabilityError of ide * fun_mutability_t * fun_mutability_t 
 exception FunNotFoundError of ide 
 exception ReceiveError of string
+exception FallbackError of string
+exception LowCallError of ide * string
 exception DivisionByZero of ide * expr
 exception ReturnArityError of ide * int * int
 
@@ -109,6 +111,8 @@ let string_of_typecheck_error = function
 | FunMutabilityError (f,m_declared,m_inferred) -> logfun f "function mutability declared as " ^ (string_of_fun_mutability m_declared) ^ " but inferred as " ^ (string_of_fun_mutability m_inferred)
 | FunNotFoundError (f) -> logfun f "function not found"
 | ReceiveError msg -> logfun "receive" msg
+| FallbackError msg -> logfun "fallback" msg
+| LowCallError (f,msg) -> logfun f msg
 | ReturnArityError (f,n,m) -> logfun f "returning " ^ string_of_int n ^ " values, but " ^ string_of_int m ^ " are declared"
 | DivisionByZero (f,e) -> logfun f "division by zero in expression " ^ (string_of_expr e)
 | ex -> Printexc.to_string ex
@@ -439,6 +443,11 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | ExecFunCall(_) -> assert(false) (* this should not happen at static time *)
 
+  (* a low-level call returns (bool, bytes): it can only occur in (b, ) = e; *)
+  | LowCall(_) -> Error [LowCallError (f, "the result of a low-level call must be assigned as (bool b, ) = ... or (b, ) = ...")]
+
+  | ExecLowCall(_) -> assert(false) (* this should not happen at static time *)
+
 let is_immutable (x : ide) (vdl : var_decl list) = 
   List.fold_left (fun acc (vd : var_decl) -> acc || (vd.name=x && vd.mutability<>Mutable)) false vdl
 
@@ -461,6 +470,37 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
           | Ok(te),Ok(tx) -> if subtype te tx then Ok() else Error [TypeError (f,e,te,tx)]
           | res1,res2 -> typeckeck_result_from_expr_result (res1 >>+ res2)
         )
+
+    | Decons(xl, (LowCall(e_to,e_value,_,e_args) as e)) ->
+        (match xl with
+          | [_; None] -> Ok ()
+          | _ -> Error [LowCallError (f, "the result of a low-level call must be assigned as (bool b, ) = ... or (b, ) = ...")])
+        >>
+        (* the success flag must be assigned to a mutable bool variable *)
+        (match xl with
+          | Some x :: _ when f <> "constructor" && is_immutable x (get_state_var_decls vdl) -> Error [ImmutabilityError (f,x)]
+          | Some x :: _ -> (match typecheck_expr f edl vdl (Var x) with
+            | Ok(BoolET) -> Ok ()
+            | Ok(tx) -> Error [TypeError (f,e,BoolET,tx)]
+            | res -> typeckeck_result_from_expr_result res)
+          | _ -> Ok ())
+        >>
+        (* low-level calls are members of address, not of contract types *)
+        (match typecheck_expr f edl vdl e_to with
+          | Ok(AddrET _) -> Ok ()
+          | Ok(t) -> Error [TypeError (f,e_to,t,AddrET false)]
+          | res -> typeckeck_result_from_expr_result res)
+        >>
+        (match typecheck_expr f edl vdl e_value with
+          | Ok(t) when subtype t UintET -> Ok ()
+          | Ok(t) -> Error [TypeError (f,e_value,t,UintET)]
+          | res -> typeckeck_result_from_expr_result res)
+        >>
+        List.fold_left (fun acc ea -> acc >> (match typecheck_expr f edl vdl ea with
+          | Ok(RatConstET _ as t) -> Error [TypeError (f,ea,t,IntET)]
+          | Ok(MapET _) -> Error [LowCallError (f, "mappings cannot be passed as arguments")]
+          | Ok _ -> Ok ()
+          | res -> typeckeck_result_from_expr_result res)) (Ok ()) e_args
 
     | Decons(_) -> failwith "TODO: multiple return values"
 
@@ -574,6 +614,13 @@ let rec mutability_of_expr e (vdl : local_var_decl list) (fdl : fun_decl list) =
         
   | ExecFunCall(_) -> assert(false) (* this should not happen at static time *)
 
+  (* a low-level call may modify the state *)
+  | LowCall(e_to,e_value,_,e_args) ->
+      List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) NonPayable 
+        ([e_to; e_value] @ e_args)
+
+  | ExecLowCall(_) -> assert(false) (* this should not happen at static time *)
+
 and mutability_of_cmd c (vdl : local_var_decl list) (fdl : fun_decl list) = match c with
   | Skip -> Pure
   | Assign(x,e) -> 
@@ -581,7 +628,11 @@ and mutability_of_cmd c (vdl : local_var_decl list) (fdl : fun_decl list) = matc
       if List.mem x (List.map (fun (vd : local_var_decl) -> vd.name) vdl) then Pure 
       else NonPayable 
     in join_mutability m (mutability_of_expr e vdl fdl) 
-  | Decons(_) -> failwith "TODO: multiple return values"
+  | Decons(xl,e) ->
+    let m = List.fold_left (fun acc x -> match x with
+      | Some x when not (List.mem x (List.map (fun (vd : local_var_decl) -> vd.name) vdl)) -> NonPayable
+      | _ -> acc) Pure xl
+    in join_mutability m (mutability_of_expr e vdl fdl)
   | MapW(_,ek,ev) -> join_mutability NonPayable (join_mutability (mutability_of_expr ek vdl fdl) (mutability_of_expr ev vdl fdl)) 
   | Seq(c1,c2) -> join_mutability (mutability_of_cmd c1 vdl fdl) (mutability_of_cmd c2 vdl fdl)
   | If(e,c1,c2) -> join_mutability 
@@ -633,6 +684,19 @@ let typecheck_receive = function
       (if ret <> [] then Error [ReceiveError "receive function cannot return values"] else Ok ())
   | _ -> Ok ()
 
+(* fallback() must be external, payable or non-payable, and have no parameters
+   and no return values (tinysol does not support fallback(bytes calldata) returns (bytes memory)) *)
+let typecheck_fallback = function
+  | Proc ("fallback",al,_,v,m,ret) ->
+      (if v <> External then Error [FallbackError "fallback function must be external"] else Ok ())
+      >>
+      (if m <> Payable && m <> NonPayable then Error [FallbackError "fallback function must be payable or non-payable"] else Ok ())
+      >>
+      (if al <> [] then Error [FallbackError "fallback function cannot have parameters"] else Ok ())
+      >>
+      (if ret <> [] then Error [FallbackError "fallback function cannot return values"] else Ok ())
+  | _ -> Ok ()
+
 let typecheck_fun (edl : enum_decl list) (vdl : var_decl list) (fdl : fun_decl list) = function
   | Constr (al,c,m) ->
       no_dup_local_var_decls "constructor" al
@@ -644,6 +708,8 @@ let typecheck_fun (edl : enum_decl list) (vdl : var_decl list) (fdl : fun_decl l
       typecheck_constructor_mutability m c al fdl
   | Proc (f,al,c,_,m,ret) as fd ->
       typecheck_receive fd
+      >>
+      typecheck_fallback fd
       >>
       no_dup_local_var_decls f al
       >> 

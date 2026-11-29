@@ -75,12 +75,12 @@ let children = function
   | IfE(a,b,c) -> [a;b;c]
   | BalanceOf a | Not a | IntCast a | UintCast a | AddrCast a | PayableCast a
   | UnknownCast(_,a) | EnumCast(_,a) | ContractCast(_,a) -> [a]
-  | FunCall(a,_,v,args) -> a :: v :: args
+  | FunCall(a,_,v,args) | LowCall(a,v,_,args) -> a :: v :: args
   | _ -> []
 
 (* number of external calls performed by the evaluation of e *)
 let rec count_calls e =
-  (match e with FunCall _ -> 1 | _ -> 0) + List.fold_left (fun n c -> n + count_calls c) 0 (children e)
+  (match e with FunCall _ | LowCall _ -> 1 | _ -> 0) + List.fold_left (fun n c -> n + count_calls c) 0 (children e)
 
 let count_calls_list el = List.fold_left (fun n e -> n + count_calls e) 0 el
 
@@ -115,8 +115,9 @@ let rec prep ctx e =
   | EnumCast(x,a) -> EnumCast(x, p a)
   | ContractCast(x,a) -> ContractCast(x, p a)
   | FunCall(a,f,v,args) -> FunCall(p a, f, p v, List.map p args)
+  | LowCall(a,v,sg,args) -> LowCall(p a, p v, sg, List.map p args)
   | BoolConst _ | IntConst _ | IntVal _ | UintVal _ | AddrConst _
-  | BlockNum | Var _ | EnumOpt _ | ExecFunCall _ -> e
+  | BlockNum | Var _ | EnumOpt _ | ExecFunCall _ | ExecLowCall _ -> e
 
 let int_of_val = function
   | Int n | Uint n -> n

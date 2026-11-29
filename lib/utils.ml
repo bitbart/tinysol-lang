@@ -427,12 +427,14 @@ let rec resolve_unknown_expr enums = function
   | ContractCast(_) -> assert(false) (* should not happen during preprocessing *) 
   | FunCall(e_to,f,e_value,e_args) -> FunCall(resolve_unknown_expr enums e_to,f,resolve_unknown_expr enums e_value,List.map (fun e -> resolve_unknown_expr enums e) e_args) 
   | ExecFunCall(_) -> assert(false) (* should not happen during preprocessing *) 
+  | LowCall(e_to,e_value,sg,e_args) -> LowCall(resolve_unknown_expr enums e_to,resolve_unknown_expr enums e_value,sg,List.map (fun e -> resolve_unknown_expr enums e) e_args)
+  | ExecLowCall(_) -> assert(false) (* should not happen during preprocessing *)
  
 let rec resolve_unknown_cmd enums = function
   | Skip          -> Skip
   | Decl _        -> assert(false) (* should not happen after blockify *)
   | Assign(x,e)   -> Assign(x,resolve_unknown_expr enums e)
-  | Decons(_)     -> failwith "TODO: multiple return values"
+  | Decons(xl,e)  -> Decons(xl, resolve_unknown_expr enums e)
   | MapW(x,ek,ev) -> MapW(x,resolve_unknown_expr enums ek,resolve_unknown_expr enums ev)
   | Seq(c1,c2)    -> Seq(resolve_unknown_cmd enums c1,resolve_unknown_cmd enums c2)
   | If(e,c1,c2)   -> If(resolve_unknown_expr enums e,resolve_unknown_cmd enums c1,resolve_unknown_cmd enums c2)
@@ -491,7 +493,7 @@ let rec q_of_literal (e : expr) : Q.t option =
 (* applies f to the immediate subexpressions of e *)
 let map_subexpr (f : expr -> expr) (e : expr) : expr = match e with
   | BoolConst _ | IntConst _ | IntVal _ | UintVal _ | AddrConst _
-  | BlockNum | This | Var _ | EnumOpt _ | ExecFunCall _ -> e
+  | BlockNum | This | Var _ | EnumOpt _ | ExecFunCall _ | ExecLowCall _ -> e
   | MapR(a,b) -> MapR(f a, f b)
   | BalanceOf a -> BalanceOf(f a)
   | Not a -> Not(f a)
@@ -516,6 +518,7 @@ let map_subexpr (f : expr -> expr) (e : expr) : expr = match e with
   | EnumCast(x,a) -> EnumCast(x, f a)
   | ContractCast(x,a) -> ContractCast(x, f a)
   | FunCall(a,g,v,al) -> FunCall(f a, g, f v, List.map f al)
+  | LowCall(a,v,sg,al) -> LowCall(f a, f v, sg, List.map f al)
 
 let rec fold_literals_expr (e : expr) : expr =
   (* comparisons between literals are folded only when some side is not an

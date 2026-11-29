@@ -89,3 +89,24 @@ contract SelfCall {
     receive() external payable { this.h(); }
     function h() external pure { }
 }
+
+// without receive(), transfer executes the fallback(), which must be payable
+contract FallbackOnly {
+    fallback() external payable { }
+}
+
+contract NonPayableFallback {
+    fallback() external { }
+}
+
+contract FallbackWrites {
+    uint x;
+    fallback() external payable { x += 1; }
+}
+
+// receive() is preferred to fallback()
+contract ReceiveAndFallback {
+    uint x;
+    receive() external payable { }
+    fallback() external payable { x += 1; }
+}

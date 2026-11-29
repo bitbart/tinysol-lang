@@ -45,12 +45,15 @@ let rec vars_of_expr = function
   | FunCall(e_to,_,e_value,e_args) -> union (vars_of_expr e_to) (union (vars_of_expr e_value) 
     (List.fold_left (fun acc ea -> union acc (vars_of_expr ea)) [] e_args))
   | ExecFunCall(c) ->  vars_of_cmd c
+  | LowCall(e_to,e_value,_,e_args) -> union (vars_of_expr e_to) (union (vars_of_expr e_value) 
+    (List.fold_left (fun acc ea -> union acc (vars_of_expr ea)) [] e_args))
+  | ExecLowCall(c) -> vars_of_cmd c
 
 and vars_of_cmd = function
   | Skip -> []
   | Decl(vd) -> [vd.name]
   | Assign(x,e) -> union [x] (vars_of_expr e)
-  | Decons(_) -> failwith "TODO: multiple return values"
+  | Decons(xl,e) -> union (List.filter_map Fun.id xl) (vars_of_expr e)
   | MapW(x,ek,ev) -> union [x] (union (vars_of_expr ek) (vars_of_expr ev))
   | Seq(c1,c2) -> union (vars_of_cmd c1) (vars_of_cmd c2)
   | If(e,c1,c2) -> union (vars_of_expr e) (union (vars_of_cmd c1) (vars_of_cmd c2))
@@ -146,6 +149,13 @@ let rec string_of_expr = function
   | ExecFunCall(c) -> "<" 
     ^ string_of_cmd c 
     ^ ">"
+  | LowCall(e_to,e_value,sg,e_args) -> string_of_expr e_to ^ ".call" ^
+    "{value:" ^ string_of_expr e_value ^ "}" ^
+    "(" ^ (match sg with
+      | None -> "\"\""
+      | Some s -> "abi.encodeWithSignature(\"" ^ s ^ "\"" ^
+        (List.fold_left (fun acc ea -> acc ^ "," ^ string_of_expr ea) "" e_args) ^ ")") ^ ")"
+  | ExecLowCall(c) -> "<" ^ string_of_cmd c ^ ">"
 
 and string_of_expr_list el = 
   let rec helper el = match el with 
@@ -159,7 +169,7 @@ and string_of_cmd = function
   | Skip -> "skip;"
   | Decl d -> string_of_local_var_decl d ^ " ;"
   | Assign(x,e) -> x ^ " = " ^ string_of_expr e ^ ";"
-  | Decons(_) -> failwith "TODO: multiple return values"
+  | Decons(xl,e) -> "(" ^ String.concat ", " (List.map (function Some x -> x | None -> "") xl) ^ ") = " ^ string_of_expr e ^ ";"
   | MapW(x,ek,ev) -> x ^ "[" ^ string_of_expr ek ^ "] = " ^ string_of_expr ev ^ ";"
   | Seq(c1,c2) -> string_of_cmd c1 ^ " " ^ string_of_cmd c2
   | If(e,c1,c2) -> "if (" ^ string_of_expr e ^ ") { " ^ string_of_cmd c1 ^ " } else { " ^ string_of_cmd c2 ^ " }"

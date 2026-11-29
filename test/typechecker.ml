@@ -965,3 +965,110 @@ let%test "test_typecheck_receive_7" = test_typecheck
       receive() payable external { x += msg.value; }
   }"
   true
+
+(* fallback() must be external, payable or non-payable, with no parameters and no return values *)
+
+let%test "test_typecheck_fallback_1" = test_typecheck
+  "contract C { uint x; fallback() external { x += 1; } }"
+  true
+
+let%test "test_typecheck_fallback_2" = test_typecheck
+  "contract C { uint x; fallback() external payable { x += msg.value; } }"
+  true
+
+let%test "test_typecheck_fallback_3" = test_typecheck
+  "contract C { fallback() public { } }"
+  false
+
+let%test "test_typecheck_fallback_4" = test_typecheck
+  "contract C { fallback(int x) external { } }"
+  false
+
+let%test "test_typecheck_fallback_5" = test_typecheck
+  "contract C { fallback() external view { } }"
+  false
+
+let%test "test_typecheck_fallback_6" = test_typecheck
+  "contract C { fallback() external returns (int) { return 1; } }"
+  false
+
+(* low-level calls *)
+
+(* the contracts of the issue (with the canonical signature f(uint256)) *)
+let%test "test_typecheck_lowcall_1" = test_typecheck
+  "contract C {
+    uint public x;
+    fallback() external { x += 1; }
+    function f(uint n) public { x += n; }
+    function getX() public view returns(uint) { return x; }
+  }"
+  true
+
+let%test "test_typecheck_lowcall_2" = test_typecheck
+  "contract D {
+    function foo(address a) public {
+        (bool succ, ) = a.call(abi.encodeWithSignature(\"f(uint256)\", 51));
+        require(succ);
+    }
+    function fie(address a) public payable {
+        (bool succ, ) = a.call{value: 2}(abi.encodeWithSignature(\"f()\"));
+        require(succ);
+    }
+  }"
+  true
+
+let%test "test_typecheck_lowcall_3" = test_typecheck
+  "contract D {
+    bool succ;
+    function foo(address a) public { (succ, ) = a.call(\"\"); }
+  }"
+  true
+
+(* a low-level call may modify the state: it cannot occur in view functions *)
+let%test "test_typecheck_lowcall_4" = test_typecheck
+  "contract D {
+    function foo(address a) public view { (bool succ, ) = a.call(\"\"); }
+  }"
+  false
+
+(* call is a member of address, not of contract types *)
+let%test "test_typecheck_lowcall_5" = test_typecheck
+  "contract D {
+    D d;
+    function foo() public { (bool succ, ) = d.call(\"\"); }
+  }"
+  false
+
+let%test "test_typecheck_lowcall_6" = test_typecheck
+  "contract D {
+    uint succ;
+    function foo(address a) public { (succ, ) = a.call(\"\"); }
+  }"
+  false
+
+let%test "test_typecheck_lowcall_7" = test_typecheck
+  "contract D {
+    function foo(address a) public { (bool succ, ) = a.call{value: true}(\"\"); }
+  }"
+  false
+
+(* the result of a low-level call is a tuple (bool, bytes) *)
+let%test "test_typecheck_lowcall_8" = test_typecheck
+  "contract D {
+    bool succ;
+    function foo(address a) public { succ = a.call(\"\"); }
+  }"
+  false
+
+let%test "test_typecheck_lowcall_9" = test_typecheck
+  "contract D {
+    function foo(address a) public { (bool succ, ) = a.call(abi.encodeWithSignature(\"f(uint256)\", 1 / 2)); }
+  }"
+  false
+
+let%test "test_typecheck_lowcall_10" = test_typecheck
+  "contract D {
+    bool constant succ = true;
+    function foo(address a) public { (succ, ) = a.call(\"\"); }
+  }"
+  false

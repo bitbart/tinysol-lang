@@ -61,6 +61,9 @@ let unblock = function Block([], c) -> c | c -> c
 %token CONSTR
 %token FUN
 %token RECEIVE
+%token FALLBACK
+%token CALL
+%token ABIENCODESIG
 %token RETURN
 %token INT
 %token UINT
@@ -159,6 +162,12 @@ value:
   | TRUE { Bool true }
   | FALSE { Bool false }
 
+(* calldata of low-level calls: "" or abi.encodeWithSignature(sig, args) *)
+calldata:
+  | s = STRING { if s = "" then (None, []) else failwith "unsupported calldata: only \"\" and abi.encodeWithSignature(...) are supported" }
+  | ABIENCODESIG; LPAREN; s = STRING; args = list(preceded(ARGSEP, expr)); RPAREN { (Some s, args) }
+;
+
 opt_weivalue:
   | LBRACE; VALUE; COLON; e_value = expr; RBRACE; { e_value }
   | { IntConst 0 }
@@ -173,6 +182,7 @@ expr:
   | e = expr; DOT; o = ID { match e with Var(x) -> EnumOpt(x,o) | _ -> failwith "enum parser error"}
   | e1 = expr; LPAREN; e2 = expr; RPAREN { match e1 with Var(x) -> UnknownCast(x,e2) | _ -> failwith "enum parser error"}
   | e_to = expr; DOT; f = ID; e_value = opt_weivalue; LPAREN; e_args = separated_list(ARGSEP, expr); RPAREN { FunCall(e_to,f,e_value,e_args) }
+  | e_to = expr; DOT; CALL; e_value = opt_weivalue; LPAREN; d = calldata; RPAREN { LowCall(e_to,e_value,fst d,snd d) }
   | TRUE { BoolConst true }
   | FALSE { BoolConst false }
   | BLOCKNUM { BlockNum }
@@ -279,6 +289,8 @@ nonseq_cmd:
   | vd = local_var_decl; CMDSEP; { Decl(vd) }
   | e_to = expr; DOT; f = ID; e_value = opt_weivalue; LPAREN; e_args = separated_list(ARGSEP, expr); RPAREN; CMDSEP; { ProcCall(e_to,f,e_value,e_args) }
   | LPAREN; xl = separated_nonempty_list(ARGSEP,opt_id_decons); RPAREN; TAKES; e = expr; CMDSEP; { Decons(xl,e) }
+  /* (bool b, ) = e; declares b (used for the result of low-level calls) */
+  | LPAREN; BOOL; x = ID; ARGSEP; RPAREN; TAKES; e = expr; CMDSEP; { Seq(Decl { ty = VarT(BoolBT); name = x }, Decons([Some x; None],e)) }
 ;
 
 (* a single statement: the branches of if are statements, not sequences *)
@@ -329,6 +341,7 @@ fun_decl:
   /* function f(al) [public|private]? payable? returns(r)? { c } */
   | FUN; f = ID; LPAREN; al = formal_args; RPAREN; fmod = fun_modifiers; ret = opt_returns; LBRACE; c = opt_cmd; RBRACE { Proc(f,al,c,fst fmod,snd fmod,ret) }
   | RECEIVE; LPAREN; al = formal_args; RPAREN; fmod = fun_modifiers; ret = opt_returns; LBRACE; c = opt_cmd; RBRACE { Proc("receive",al,c,fst fmod,snd fmod,ret) }
+  | FALLBACK; LPAREN; al = formal_args; RPAREN; fmod = fun_modifiers; ret = opt_returns; LBRACE; c = opt_cmd; RBRACE { Proc("fallback",al,c,fst fmod,snd fmod,ret) }
 ;
 
 formal_args:

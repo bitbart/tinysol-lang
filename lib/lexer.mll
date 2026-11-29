@@ -66,6 +66,9 @@ rule read_token =
   | "constructor" { CONSTR } 
   | "function" { FUN }
   | "receive" { RECEIVE }
+  | "fallback" { FALLBACK }
+  | "call" { CALL }
+  | "abi.encodeWithSignature" { ABIENCODESIG }
   | "," { ARGSEP }  
   | "int" { INT }
   | "uint" { UINT }

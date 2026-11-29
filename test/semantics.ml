@@ -1373,3 +1373,90 @@ let%test "test_transfer_receive_9" = test_exec_fun
   }"
   ["0xA:0xD.f(\"0xC\")"]
   [("0xC","this.balance==0"); ("0xD","this.balance==100")]
+
+(* fallback and low-level calls *)
+
+(* a transaction calling a function that does not exist executes fallback() *)
+let%test "test_fallback_1" = test_exec_tx
+  "contract C { uint x; fallback() external { x = x + 1; } function f() public { x = 10; } }"
+  ["0xA:0xC.g()"; "0xA:0xC.g()"]
+  ["x==2"]
+
+let%test "test_fallback_2" = test_exec_tx
+  "contract C { uint x; function f() public { x = 10; } }"
+  ["0xA:0xC.g()"; "0xA:0xC.f()"]
+  ["x==10"]
+
+let d_lowcall = "contract D {
+    bool succ;
+    uint y;
+    constructor() payable { }
+    function call_f(address a, uint n) public { y = 1; (succ, ) = a.call(abi.encodeWithSignature(\"f(uint256)\", n)); }
+    function call_empty(address a, uint v) public { (succ, ) = a.call{value: v}(\"\"); }
+}"
+
+let%test "test_lowcall_1" = test_exec_fun
+  "contract C { uint x; function f(uint n) public { x = n; } }"
+  d_lowcall
+  ["0xA:0xD.call_f(\"0xC\", 51)"]
+  [("0xC","x==51"); ("0xD","succ"); ("0xD","y==1")]
+
+(* the callee fails: its effects are undone, while those of the caller are not *)
+let%test "test_lowcall_2" = test_exec_fun
+  "contract C { uint x; function f(uint n) public { x = n; require(n < 10); } }"
+  d_lowcall
+  ["0xA:0xD.call_f(\"0xC\", 51)"]
+  [("0xC","x==0"); ("0xD","!succ"); ("0xD","y==1")]
+
+(* nested calls: a failed inner call is rolled back, while the outer one continues *)
+let%test "test_lowcall_3" = test_exec_fun
+  "contract C { 
+      uint x;
+      function f(uint n) public { 
+        x = 1; 
+        (bool b, ) = address(this).call(abi.encodeWithSignature(\"g()\")); 
+        if (!b) x = x + 10; 
+      } 
+      function g() public { x = 5; require(false); }
+  }"
+  d_lowcall
+  ["0xA:0xD.call_f(\"0xC\", 0)"]
+  [("0xC","x==11"); ("0xD","succ")]
+
+(* nested calls: a successful inner call is rolled back if the outer one fails *)
+let%test "test_lowcall_4" = test_exec_fun
+  "contract C { 
+      uint x;
+      function f(uint n) public { 
+        (bool b, ) = address(this).call(abi.encodeWithSignature(\"g()\")); 
+        require(!b);
+      } 
+      function g() public { x = 5; }
+  }"
+  d_lowcall
+  ["0xA:0xD.call_f(\"0xC\", 0)"]
+  [("0xC","x==0"); ("0xD","!succ"); ("0xD","y==1")]
+
+(* within a receive() called by transfer, sending ETH with a low-level call
+   makes receive() run out of gas (and the transfer revert) *)
+let%test "test_lowcall_5" = test_exec_fun
+  "contract C { receive() external payable { (bool b, ) = msg.sender.call{value: 1}(\"\"); } }"
+  "contract D { 
+      constructor() payable { } 
+      function f(address a) public { payable(a).transfer(2); } 
+      receive() external payable { }
+  }"
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==0"); ("0xD","this.balance==100")]
+
+(* within a receive() called by transfer, a low-level call without ETH is allowed,
+   but the callee cannot write storage: the call fails, and receive() continues
+   (in the EVM, receive() might run out of gas, as allowed by the abstract semantics) *)
+let%test "test_lowcall_6" = test_exec_fun
+  "contract C { uint x; receive() external payable { (bool b, ) = address(this).call(abi.encodeWithSignature(\"g()\")); require(!b); } function g() public { x = 1; } }"
+  "contract D { 
+      constructor() payable { } 
+      function f(address a) public { payable(a).transfer(2); } 
+  }"
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==2"); ("0xC","x==0")]

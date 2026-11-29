@@ -372,3 +372,35 @@ let%test "test_parse_if_5" = test_parse_cmd
 let%test "test_parse_if_6" = test_parse_cmd
   "if (b) return 0; x = 1; return 2;"
   (Seq(If(Var "b", Return [IntConst 0], Skip), Seq(Assign("x",IntConst 1), Return [IntConst 2])))
+
+(* low-level calls and fallback *)
+
+let%test "test_parse_lowcall_1" = test_parse_cmd
+  "(bool b, ) = a.call{value: 2}(abi.encodeWithSignature(\"f(uint256)\", 51));"
+  (Block([{ ty = VarT(BoolBT); name = "b" }],
+    Decons([Some "b"; None], LowCall(Var "a", IntConst 2, Some "f(uint256)", [IntConst 51]))))
+
+let%test "test_parse_lowcall_2" = test_parse_cmd
+  "(b, ) = a.call(\"\");"
+  (Decons([Some "b"; None], LowCall(Var "a", IntConst 0, None, [])))
+
+let%test "test_parse_lowcall_3" = test_parse_cmd
+  "(b, ) = a.call(abi.encodeWithSignature(\"g(int256,bool)\", x + 1, true));"
+  (Decons([Some "b"; None], LowCall(Var "a", IntConst 0, Some "g(int256,bool)", [Add(Var "x", IntConst 1); BoolConst true])))
+
+let%test "test_parse_lowcall_4" = test_parse
+  "contract C {
+    uint x;
+    fallback() external payable { x += 1; }
+    function f(address a) public { (bool b, ) = a.call(\"\"); require(b); }
+  }"
+  true
+
+(* unsupported: raw calldata, returned bytes *)
+let%test "test_parse_lowcall_5" = test_parse
+  "contract C { function f(address a) public { (bool b, ) = a.call(\"abc\"); } }"
+  false
+
+let%test "test_parse_lowcall_6" = test_parse
+  "contract C { function f(address a) public { (bool b, bytes memory d) = a.call(\"\"); } }"
+  false

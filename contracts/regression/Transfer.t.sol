@@ -109,4 +109,28 @@ contract TransferTest is Test {
         vm.expectRevert();
         payable(address(r2)).transfer(5);
     }
+
+    function test_fallback_only() public {
+        FallbackOnly r = new FallbackOnly();
+        s.go(address(r));
+        assertEq(address(r).balance, 1);
+    }
+
+    function test_nonpayable_fallback() public {
+        NonPayableFallback r = new NonPayableFallback();
+        vm.expectRevert();
+        s.go(address(r));
+    }
+
+    function test_fallback_storage_write() public {
+        FallbackWrites r = new FallbackWrites();
+        vm.expectRevert();
+        s.go(address(r));
+    }
+
+    function test_receive_and_fallback() public {
+        ReceiveAndFallback r = new ReceiveAndFallback();
+        s.go(address(r));
+        assertEq(address(r).balance, 1);
+    }
 }

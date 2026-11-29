@@ -15,6 +15,50 @@ let () = Printexc.register_printer (function
   | LiteralDivByZero e -> Some ("division by zero in literal " ^ Prettyprint.string_of_expr e)
   | _ -> None)
 
+(******************************************************************************)
+(*                 Function dispatch (low-level calls, fallback)              *)
+(******************************************************************************)
+
+(* ABI type of a base type, as used in function signatures *)
+let abi_type = function
+  | IntBT -> "int256"
+  | UintBT -> "uint256"
+  | BoolBT -> "bool"
+  | AddrBT _ | ContractBT _ -> "address"
+  | EnumBT _ -> "uint8"
+  | UnknownBT _ -> assert(false) (* should not happen after preprocessing *)
+
+let is_special_fun f = List.mem f ["constructor"; "receive"; "fallback"]
+
+(* signature of a function that can be called from other contracts *)
+let signature_of_fun = function
+  | Proc(f,al,_,v,_,_) when (v = Public || v = External) && not (is_special_fun f) ->
+    Some (f ^ "(" ^ String.concat "," (List.map (fun (vd : local_var_decl) -> match vd.ty with
+      | VarT t -> abi_type t
+      | MapT _ -> "mapping") al) ^ ")")
+  | _ -> None
+
+let get_mutability_of_fun = function
+  | Constr(_,_,m) -> m
+  | Proc(_,_,_,_,m,_) -> m
+
+(* the function executed when a contract receives a message:
+   - with empty calldata (sg = None): receive(), if any, otherwise fallback();
+   - with calldata abi.encodeWithSignature(s, ...): the public/external function
+     with signature s (matched literally, as the function selector is the hash
+     of s), if any, otherwise fallback().
+   The boolean is true iff the function is receive() or fallback(), which do
+   not take the arguments of the message. *)
+let dispatch (Contract(_,_,_,fdl) as c) (sg : string option) : (fun_decl * bool) option =
+  let special f = Option.map (fun fd -> (fd, true)) (find_fun_in_contract c f) in
+  match sg with
+  | None -> (match special "receive" with Some r -> Some r | None -> special "fallback")
+  | Some s -> (match List.find_opt (fun fd -> signature_of_fun fd = Some s) fdl with
+    | Some fd -> Some (fd, false)
+    | None -> special "fallback")
+
+let is_low_call = function LowCall _ | ExecLowCall _ -> true | _ -> false
+
 let rec step_expr (e,st) = match e with
   | e when is_val e -> raise NoRuleApplies
 
@@ -293,7 +337,12 @@ let rec step_expr (e,st) = match e with
       { (st.accounts txfrom) with balance = (st.accounts txfrom).balance - txvalue } in
     let to_state  = 
       { (st.accounts txto) with balance = (st.accounts txto).balance + txvalue } in 
-    let fdecl = Option.get (find_fun_in_sysstate st txto f) in  
+    (* a call that expects a return value cannot be served by fallback() *)
+    let fdecl = match find_fun_in_sysstate st txto f with
+      | Some fd -> fd
+      | None -> failwith ("function " ^ f ^ " not found at address " ^ txto) in
+    if txvalue > 0 && get_mutability_of_fun fdecl <> Payable then 
+      failwith "sending ETH to a non-payable function" else
     (* setup new callstack frame *)
     let xl = get_var_decls_from_fun fdecl in
     let xl',vl' =
@@ -309,7 +358,8 @@ let rec step_expr (e,st) = match e with
                 callstack = fr' :: st.callstack;
                 blocknum = st.blocknum;
                 active = st.active;
-                stipend = st.stipend } in
+                stipend = st.stipend;
+                checkpoints = st.checkpoints } in
     let c = get_cmd_from_fun fdecl in
     (ExecFunCall(c), st')
 
@@ -324,6 +374,69 @@ let rec step_expr (e,st) = match e with
   | FunCall(e_to,f,e_value,e_args) -> 
     let (e_to', st') = step_expr (e_to, st) in
     (FunCall(e_to',f,e_value,e_args), st')
+
+  (* low-level call: a failure of the callee does not revert the caller,
+     but rolls back the state to the one before the call, and returns false *)
+  | LowCall(e_to,e_value,sg,e_args) when is_val e_to && is_val e_value && List.for_all is_val e_args ->
+    let txfrom = (List.hd st.callstack).callee in
+    let txto = addr_of_expr e_to in
+    let txvalue = int_of_expr e_value in
+    let txargs = List.map exprval_of_expr e_args in
+    (* within a receive() called by transfer, sending ETH makes the caller run out of gas *)
+    let () = check_value_transfer st txto txvalue in
+    let fail = (BoolConst false, st) in
+    if lookup_balance txfrom st < txvalue then fail else
+    let from_state = { (st.accounts txfrom) with balance = (st.accounts txfrom).balance - txvalue } in
+    let accounts = st.accounts |> bind txfrom from_state in
+    let to_code = if exists_account st txto then (st.accounts txto).code else None in
+    (match to_code with
+    | None ->
+      (* an account without code accepts any call *)
+      let to_state = if exists_account st txto 
+        then { (st.accounts txto) with balance = (st.accounts txto).balance + txvalue }
+        else { balance = txvalue; storage = botenv; code = None } in
+      let active = if List.mem txto st.active then st.active else txto :: st.active in
+      (BoolConst true, { st with accounts = accounts |> bind txto to_state; active })
+    | Some c -> match dispatch c sg with
+      | None -> fail
+      | Some (fd, _) when txvalue > 0 && get_mutability_of_fun fd <> Payable -> fail
+      | Some (fd, special) ->
+        let xl = get_var_decls_from_fun fd in
+        let args = if special then [] else txargs in
+        if List.length xl <> List.length args then fail else
+        match (try Some (bind_fargs_aargs
+                  ({ ty=VarT(AddrBT false); name="msg.sender"; } :: { ty=VarT(UintBT); name="msg.value"; } :: xl)
+                  (Addr txfrom :: Uint txvalue :: args))
+               with _ -> None) with
+        | None -> fail
+        | Some env ->
+          let to_state = { (accounts txto) with balance = (accounts txto).balance + txvalue } in
+          let fr' = { callee = txto; callee_fun = fd; locals = [env] } in
+          (ExecLowCall (get_cmd_from_fun fd),
+           { st with accounts = accounts |> bind txto to_state;
+                     callstack = fr' :: st.callstack;
+                     checkpoints = st :: st.checkpoints }))
+
+  | LowCall(e_to,e_value,sg,e_args) when is_val e_to && is_val e_value ->
+    let (e_args', st') = step_expr_list (e_args, st) in
+    (LowCall(e_to,e_value,sg,e_args'), st')
+  | LowCall(e_to,e_value,sg,e_args) when is_val e_to ->
+    let (e_value', st') = step_expr (e_value, st) in
+    (LowCall(e_to,e_value',sg,e_args), st')
+  | LowCall(e_to,e_value,sg,e_args) ->
+    let (e_to', st') = step_expr (e_to, st) in
+    (LowCall(e_to',e_value,sg,e_args), st')
+
+  | ExecLowCall(c) ->
+    let success s = let s' = pop_frame s in { s' with checkpoints = List.tl s'.checkpoints } in
+    let rollback () = match st.checkpoints with
+      | cp :: _ -> (BoolConst false, cp)
+      | [] -> failwith "low-level call without checkpoint" in
+    (match (try step_cmd (CmdSt(c,st)) with ex -> Reverted (Printexc.to_string ex)) with
+    | St st1 -> (BoolConst true, success st1)
+    | Returned _ -> (BoolConst true, success st)
+    | Reverted _ -> rollback ()
+    | CmdSt(c',st1) -> (ExecLowCall c', st1))
 
   | ExecFunCall(c) -> (match step_cmd (CmdSt(c,st)) with
     | St _ -> failwith "function terminated without return"
@@ -376,6 +489,12 @@ and step_cmd = function
     | Assign(x,e) -> 
       let (e', st') = step_expr (e, st) in CmdSt(Assign(x,e'), st')
 
+    (* (x, ) = e, where e is a low-level call *)
+    | Decons(xl,e) when is_val e -> (match xl with
+      | Some x :: _ -> CmdSt(Assign(x,e), st)
+      | _ -> St st)
+    | Decons(xl,e) when is_low_call e ->
+      let (e', st') = step_expr (e, st) in CmdSt(Decons(xl,e'), st')
     | Decons(_) -> failwith "TODO: multiple return values"
 
     | MapW(x,ek,ev) when is_val ek && is_val ev -> (
@@ -423,13 +542,13 @@ and step_cmd = function
           match rcv_state.code with
           | None -> St st'
           | Some c ->
-            (* transfer to a contract: executes its receive() under the
-               restrictions of the 2300 gas stipend (see Sysstate).
-               If receive() reverts, so does the transfer *)
-            (match find_fun_in_contract c "receive" with
-            | None -> Reverted ("transfer: contract at " ^ rcv ^ " has no receive function")
-            | Some (Proc(_,_,_,_,m,_)) when m <> Payable -> Reverted ("transfer: receive function at " ^ rcv ^ " is not payable")
-            | Some fdecl ->
+            (* transfer to a contract: executes its receive() (or, if it has
+               no receive(), its fallback()) under the restrictions of the
+               2300 gas stipend (see Sysstate). If it reverts, so does the transfer *)
+            (match dispatch c None with
+            | None -> Reverted ("transfer: contract at " ^ rcv ^ " has no receive or fallback function")
+            | Some (fd, _) when get_mutability_of_fun fd <> Payable -> Reverted ("transfer: receive/fallback function at " ^ rcv ^ " is not payable")
+            | Some (fdecl, _) ->
               let locals = botenv 
                 |> bind "msg.sender" (Addr from) 
                 |> bind "msg.value" (Uint amt) in
@@ -500,8 +619,19 @@ and step_cmd = function
           { (st.accounts txfrom) with balance = (st.accounts txfrom).balance - txvalue } in
         let to_state  = 
           { (st.accounts txto) with balance = (st.accounts txto).balance + txvalue } in 
-        let fdecl = Option.get (find_fun_in_sysstate st txto f) in  
-        (* setup new stack frame TODO *)
+        (* if the called contract has no function f, its fallback() is executed *)
+        let fdecl_opt = match find_fun_in_sysstate st txto f with
+          | Some fd -> Some (fd, false)
+          | None -> (match (st.accounts txto).code with
+            | Some c -> Option.map (fun fd -> (fd, true)) (find_fun_in_contract c "fallback")
+            | None -> None) in
+        (match fdecl_opt with
+        | None -> Reverted ("function " ^ f ^ " not found at address " ^ txto)
+        | Some (fdecl, _) when txvalue > 0 && get_mutability_of_fun fdecl <> Payable ->
+          Reverted "sending ETH to a non-payable function"
+        | Some (fdecl, special) ->
+        let txargs = if special then [] else txargs in
+        (* setup new stack frame *)
         let xl = get_var_decls_from_fun fdecl in
         let xl',vl' =
           { ty=VarT(AddrBT false); name="msg.sender"; } :: 
@@ -516,9 +646,10 @@ and step_cmd = function
                     callstack = fr' :: st.callstack;
                     blocknum = st.blocknum;
                     active = st.active;
-                    stipend = st.stipend } in
+                    stipend = st.stipend;
+                    checkpoints = st.checkpoints } in
         let c = get_cmd_from_fun fdecl in
-        CmdSt(ExecProcCall(c), st')
+        CmdSt(ExecProcCall(c), st'))
 
     | ProcCall(e_to,f,e_value,e_args) when is_val e_to && is_val e_value -> 
       let (e_args', st') = step_expr_list (e_args, st) in 
@@ -584,6 +715,7 @@ let init_sysstate = {
     blocknum = 0;
     active = []; 
     stipend = None;
+    checkpoints = [];
 }
 
 let exec_cmd (n_steps : int) (c : cmd) (st : sysstate) : exec_state =
@@ -654,7 +786,14 @@ let exec_tx (n_steps : int) (tx: transaction) (st : sysstate) : (sysstate,string
     (* executes the called function *)
     match to_state.code with
     | None -> Error "Called address is not a contract"
-    | Some src -> (match find_fun_in_contract src tx.txfun with
+    | Some src -> 
+      (* a transaction calling a function that does not exist executes fallback(), if any *)
+      let fd_found, tx = match find_fun_in_contract src tx.txfun with
+        | None when not deploy -> (match find_fun_in_contract src "fallback" with
+          | Some fb -> Some fb, { tx with txargs = [] }
+          | None -> None, tx)
+        | fd_opt -> fd_opt, tx in
+      (match fd_found with
       | None when (not deploy) -> 
         Error ("Contract at address " ^ tx.txto ^ " has no function named " ^ tx.txfun)
       | None -> (* deploy a contract with no constructor (non-payable) *)
@@ -667,7 +806,8 @@ let exec_tx (n_steps : int) (tx: transaction) (st : sysstate) : (sysstate,string
             callstack = st.callstack;
             blocknum = st.blocknum;
             active = tx.txto :: st.active;
-            stipend = None }
+            stipend = None;
+            checkpoints = [] }
       | Some (Proc(_,xl,c,_,m,_) as fd)
       | Some (Constr(xl,c,m) as fd) ->
         if m<>Payable && tx.txvalue>0 then 
@@ -695,7 +835,8 @@ let exec_tx (n_steps : int) (tx: transaction) (st : sysstate) : (sysstate,string
                       callstack = fr' :: st.callstack;
                       blocknum = st.blocknum;
                       active = if deploy then tx.txto :: st.active else st.active;
-                      stipend = None } in
+                      stipend = None;
+                      checkpoints = [] } in
           try (match exec_cmd n_steps c st' with
             | St st'' -> Ok (st'' |> pop_callstack)
             | Reverted msg -> Error msg  (* if the command reverts, the new state is st *)

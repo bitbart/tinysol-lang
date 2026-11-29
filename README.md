@@ -49,6 +49,65 @@ To run unit tests:
 dune test
 ```
 
+## Differences from Solidity
+
+TinySol covers a fragment of Solidity. Within this fragment, its semantics is meant to coincide
+with that of Solidity, with the deliberate differences and restrictions listed below.
+The tests that diverge because of them are listed in
+[scripts/known_divergences.txt](scripts/known_divergences.txt).
+
+### Gas
+
+- TinySol does not count gas.
+- `transfer` executes the `receive()` of the recipient contract (or its `fallback()`, if it has no
+  `receive()`), which in the EVM only gets 2300 gas. TinySol reverts on the operations that
+  always exceed it (storage writes, sending ETH), also in the functions called from there, and
+  allows everything else. The abstract semantics allows such a function to run out of gas at any
+  point; the interpreter never does, while the EVM does when the actual cost exceeds 2300 gas
+  (e.g., two storage reads, or a call to a contract not yet accessed in the transaction).
+- Low-level calls forward all the gas, as in Solidity. The option `{gas: n}`, the 63/64 rule and
+  the call depth limit (1024) are not modelled.
+- A transaction that exceeds the step bound of the interpreter is reverted.
+
+### Low-level calls and fallback
+
+Supported, with the same semantics as in Solidity:
+- `(bool b, ) = e.call{value: v}(abi.encodeWithSignature("f(uint256,bool)", e1, e2));`, also in the
+  forms `(b, ) = ...` and with `""` as calldata;
+- dispatch: the calldata selects the public/external function whose signature, written with the
+  canonical ABI types (`uint256`, `int256`, `bool`, `address`; `uint8` for enums, `address` for
+  contract types), is *literally* equal to the given one (e.g., `"f(uint)"` does not select
+  `f(uint256)`); if there is none, `fallback()` is executed; with empty calldata, `receive()` is
+  executed, or `fallback()` if there is no `receive()`; if no function is selected, the call fails;
+- sending ETH to a non-payable function, or more ETH than the balance of the caller, makes the call fail;
+- a failed call does not revert the caller: the state is rolled back to the one before the call,
+  and the call returns `false`. Calls to accounts without code always succeed;
+- `fallback() external [payable]`, without parameters and return values. `fallback()` is also
+  executed by `transfer` (see above), by transactions calling a function that does not exist, and
+  by high-level calls (e.g., `I(a).f()`) to a contract without the called function, when the
+  result of the call is not used.
+
+Not supported, or different:
+- the returned data (`(bool b, bytes memory data) = ...`: TinySol has no `bytes`); a low-level
+  call can only occur as the right-hand side of `(b, ) = ...`, not as a statement on its own or
+  within an expression;
+- calldata other than `""` and `abi.encodeWithSignature(...)` (e.g., `abi.encodeWithSelector`,
+  `abi.encodeCall`, raw bytes), `msg.data`, and `fallback(bytes calldata) returns (bytes memory)`;
+- `staticcall`, `delegatecall`, and `send`;
+- arguments: Solidity ABI-encodes the arguments regardless of the signature, and the callee decodes
+  them; TinySol passes the argument values directly. Hence, a call fails when the number of
+  arguments differs from that of the parameters (Solidity ignores additional arguments), or when
+  a value does not fit the type of the parameter (Solidity reinterprets the encoding: e.g., a
+  negative `int` passed to a `uint` parameter becomes a large `uint`);
+- `call` and `fallback` are keywords, so they cannot be used as identifiers.
+
+### Other differences
+
+- integers are OCaml native integers (63 bits): no `uint256` overflow, and no overflow checks;
+  integer literals in the source must fit in 63 bits (but literal expressions are evaluated with
+  arbitrary precision);
+- state variables must be declared before the functions.
+
 ## Testing contracts with Forge
 
 Contract tests are written as [Forge](https://getfoundry.sh/) tests (`*.t.sol`), and they are run
@@ -67,7 +126,7 @@ Forge dependencies live in `deps/` (instead of the usual `lib/`, which contains 
 
 ### Organization of the tests
 
-- [contracts/examples](contracts/examples): sample contracts (Bank, Crowdfund, EtherStore, PriceBet,
+- [contracts/examples](contracts/examples): sample contracts (Bank, Crowdfund, EtherStore, EtherStoreCall, PriceBet,
   SimpleTransfer, Vault), each with its Forge test (`*.t.sol`);
 - [contracts/regression](contracts/regression): regression tests of specific features of tinysol
   (e.g., division, constants, `transfer`), and of the bugs fixed along the way.
@@ -198,14 +257,10 @@ Limitations:
 - addresses computed by `new` and `makeAddr` differ from those of Forge, so tests should not depend
   on concrete address values;
 - avoid addresses `0x1`–`0x11` (EVM precompiles): use `makeAddr`;
+- low-level calls cannot be performed by the test contract (they can be performed by the tested contracts);
 - tinysol integers are OCaml native integers (63 bits), so large values (e.g. Forge's default
   balance of the test contract) are not modelled exactly;
-- tinysol does not count gas. `transfer` executes the `receive()` of the recipient contract, which
-  in the EVM only gets 2300 gas: tinysol reverts on the operations that always exceed it (storage
-  writes, sending ETH), also in the functions called by `receive()`, and allows everything else.
-  The abstract semantics allows such a `receive()` to run out of gas at any point, but the
-  interpreter never does, while the EVM does when the actual cost exceeds 2300 gas
-  (e.g., two storage reads).
+- see also [Differences from Solidity](#differences-from-solidity).
 
 ### Known divergences
 

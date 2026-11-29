@@ -45,6 +45,12 @@ type expr =
   | ContractCast of ide * expr
   | FunCall of expr * ide * expr * expr list
   | ExecFunCall of cmd
+  (* low-level call e_to.call{value: e_value}(calldata), where the calldata is
+     either "" (None) or abi.encodeWithSignature(sig, args) (Some sig, args).
+     In tinysol, its value is the success flag (the returned bytes are not
+     supported): it can only occur in a statement (bool b, ) = e; or (b, ) = e; *)
+  | LowCall of expr * expr * string option * expr list
+  | ExecLowCall of cmd                  (* Runtime only: the callee body being reduced *)
   
 (* Abstract syntax of commands *)
           
