@@ -46,6 +46,11 @@ match Array.length(Sys.argv) with
   |> List.map parse_cli_cmd 
   |> fun l -> snd (exec_cli_cmd_list true l (init_sysstate))
   |> string_of_sysstate [] |> print_string
+(* test: runs Forge test files *)
+| n when n >= 3 && Sys.argv.(1)="test" ->
+  let files = Array.to_list (Array.sub Sys.argv 2 (n-2)) in
+  let ok = List.fold_left (fun ok f -> TinysolLib.Forgetest.run_file f && ok) true files in
+  exit (if ok then 0 else 1)
 (* wrong usage *)      
 | _ -> print_string "Usage:
   dune exec tinysol parse_cmd         : parses cmd in stdin
@@ -53,4 +58,5 @@ match Array.length(Sys.argv) with
   dune exec tinysol parse [<file>]    : parses contract in file or stdin
   dune exec tinysol typecheck [<file>]: typechecks contract in file or stdin
   dune exec tinysol unittest <file>   : executes CLI commands from file 
+  dune exec tinysol test <file.t.sol>...: runs Forge test files
 "

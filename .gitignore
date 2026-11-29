@@ -1,3 +1,5 @@
 *~
 **/_build
-*.opam
+*.opam# Foundry
+out/
+cache/

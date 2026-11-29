@@ -10,6 +10,11 @@ open Utils
 exception TypeError of string
 exception NoRuleApplies
 
+let () = Printexc.register_printer (function
+  | NonIntegerLiteral e -> Some ("non-integer literal " ^ Prettyprint.string_of_expr e)
+  | LiteralDivByZero e -> Some ("division by zero in literal " ^ Prettyprint.string_of_expr e)
+  | _ -> None)
+
 let rec step_expr (e,st) = match e with
   | e when is_val e -> raise NoRuleApplies
 
@@ -114,6 +119,25 @@ let rec step_expr (e,st) = match e with
     let (e2', st') = step_expr (e2, st) in (Mul(e1,e2'), st')
   | Mul(e1,e2) -> 
     let (e1', st') = step_expr (e1, st) in (Mul(e1',e2), st')
+
+  (* integer division, rounding towards zero (as OCaml's /).
+     Literal subexpressions such as (1/3)*6 are evaluated exactly by
+     fold_literals_expr before execution, so here operands are runtime values *)
+  | Div(e1,e2) when is_val e1 && is_val e2 ->
+    if int_of_expr e2 = 0 then failwith "Division by zero" else
+    (match e1,e2 with
+    | (IntConst n1, IntConst n2) -> (IntConst (n1/n2), st)
+    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (n1/n2), st)
+    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (n1/n2), st)
+    | (IntConst n1, IntVal n2) -> (IntVal (n1/n2), st)
+    | (IntVal n1, IntConst n2) -> (IntVal (n1/n2), st)
+    | (UintVal n1, UintVal n2) -> (UintVal (n1/n2), st)
+    | (IntVal n1, IntVal n2) -> (IntVal (n1/n2), st)
+    | _ -> raise (TypeError "Div: type mismatch between the operands"))
+  | Div(e1,e2) when is_val e1 ->
+    let (e2', st') = step_expr (e2, st) in (Div(e1,e2'), st')
+  | Div(e1,e2) -> 
+    let (e1', st') = step_expr (e1, st) in (Div(e1',e2), st')
 
   | Eq(e1,e2) when is_val e1 && is_val e2 -> (match e1,e2 with
       | (IntConst n1,IntConst n2)
@@ -260,6 +284,7 @@ let rec step_expr (e,st) = match e with
     let txfrom = addr_of_exprval (Addr (List.hd(st.callstack)).callee) in 
     let txto = addr_of_expr e_to in
     let txvalue  = int_of_expr e_value in
+    let () = check_value_transfer st txto txvalue in
     let txargs = List.map (fun arg -> exprval_of_expr arg) e_args in
     if lookup_balance txfrom st < txvalue then 
       failwith ("sender has not sufficient wei balance")
@@ -283,7 +308,8 @@ let rec step_expr (e,st) = match e with
                   |> bind txto to_state; 
                 callstack = fr' :: st.callstack;
                 blocknum = st.blocknum;
-                active = st.active } in
+                active = st.active;
+                stipend = st.stipend } in
     let c = get_cmd_from_fun fdecl in
     (ExecFunCall(c), st')
 
@@ -303,7 +329,7 @@ let rec step_expr (e,st) = match e with
     | St _ -> failwith "function terminated without return"
     | Reverted s -> failwith s
     | Returned vl -> (match vl with
-      | [v] -> (expr_of_exprval v, pop_callstack st)
+      | [v] -> (expr_of_exprval v, pop_frame st)
       | _ -> failwith "multiple return values not supported"
     )
     | CmdSt(c',st') -> (ExecFunCall(c'),st')
@@ -345,7 +371,7 @@ and step_cmd = function
         | Some vd when vd.mutability = Immutable && not (in_constructor st) 
           -> Reverted "Assign to immutable variable only in constructor"
         | _ when leq_mutability (get_mutability st) View -> Reverted "Cannot assign state variables from pure function"
-        | _ -> St (update_var st x (exprval_of_expr_typechecked e (type_of_var x st))))
+        | _ -> check_sstore st x; St (update_var st x (exprval_of_expr_typechecked e (type_of_var x st))))
         
     | Assign(x,e) -> 
       let (e', st') = step_expr (e, st) in CmdSt(Assign(x,e'), st')
@@ -357,7 +383,7 @@ and step_cmd = function
         | Some vd when vd.mutability <> Mutable 
           -> Reverted "Mappings must be mutable"
         | _ when leq_mutability (get_mutability st) View -> Reverted "Cannot assign state variables from pure function"
-        | _ -> St (update_map st x (exprval_of_expr ek) (exprval_of_expr ev)))
+        | _ -> check_sstore st x; St (update_map st x (exprval_of_expr ek) (exprval_of_expr ev)))
 
     | MapW(x,ek,ev) when is_val ek -> 
       let (ev', st') = step_expr (ev, st) in 
@@ -389,10 +415,30 @@ and step_cmd = function
         let from = (List.hd st.callstack).callee in 
         let from_bal = (st.accounts from).balance in
         if from_bal<amt then Reverted "insufficient balance" else
+        let () = check_value_transfer st rcv amt in
         let from_state =  { (st.accounts from) with balance = from_bal - amt } in
         if exists_account st rcv then
           let rcv_state = { (st.accounts rcv) with balance = (st.accounts rcv).balance + amt } in
-           St { st with accounts = st.accounts |> bind rcv rcv_state |> bind from from_state}
+          let st' = { st with accounts = st.accounts |> bind rcv rcv_state |> bind from from_state} in
+          match rcv_state.code with
+          | None -> St st'
+          | Some c ->
+            (* transfer to a contract: executes its receive() under the
+               restrictions of the 2300 gas stipend (see Sysstate).
+               If receive() reverts, so does the transfer *)
+            (match find_fun_in_contract c "receive" with
+            | None -> Reverted ("transfer: contract at " ^ rcv ^ " has no receive function")
+            | Some (Proc(_,_,_,_,m,_)) when m <> Payable -> Reverted ("transfer: receive function at " ^ rcv ^ " is not payable")
+            | Some fdecl ->
+              let locals = botenv 
+                |> bind "msg.sender" (Addr from) 
+                |> bind "msg.value" (Uint amt) in
+              let fr' = { callee = rcv; callee_fun = fdecl; locals = [locals] } in
+              let callstack = fr' :: st'.callstack in
+              let stipend = match st'.stipend with
+                | Some d -> Some d  (* cannot happen: nested transfers send ETH *)
+                | None -> Some (List.length callstack) in
+              CmdSt(ExecProcCall(get_cmd_from_fun fdecl), { st' with callstack; stipend }))
         else
           let rcv_state = { balance = amt; storage = botenv; code = None; } in
           St { st with accounts = st.accounts |> bind rcv rcv_state |> bind from from_state; active = rcv::st.active }
@@ -445,6 +491,7 @@ and step_cmd = function
         let txfrom = (List.hd (st.callstack)).callee in 
         let txto   = addr_of_expr e_to in
         let txvalue  = int_of_expr e_value in
+        let () = check_value_transfer st txto txvalue in
         let txargs = List.map (fun arg -> exprval_of_expr arg) e_args in
         if lookup_balance txfrom st < txvalue then 
           Reverted ("sender " ^ txfrom ^ " has not sufficient wei balance")
@@ -468,7 +515,8 @@ and step_cmd = function
                       |> bind txto to_state; 
                     callstack = fr' :: st.callstack;
                     blocknum = st.blocknum;
-                    active = st.active } in
+                    active = st.active;
+                    stipend = st.stipend } in
         let c = get_cmd_from_fun fdecl in
         CmdSt(ExecProcCall(c), st')
 
@@ -485,17 +533,19 @@ and step_cmd = function
       CmdSt(ProcCall(e_to',f,e_value,e_args), st')
 
     | ExecProcCall(c) -> (match step_cmd (CmdSt(c,st)) with
-      | St st -> St (pop_callstack st)
+      | St st -> St (pop_frame st)
       | Reverted s -> Reverted s
-      | Returned _ -> St (pop_callstack st)
+      | Returned _ -> St (pop_frame st)
       | CmdSt(c1',st1) -> CmdSt(ExecProcCall(c1'),st1))
   )
 
 (* Recursively evaluate expression until it reaches a value (might not terminate) *)
 
-let rec eval_expr (st : sysstate) (e : expr) : exprval = 
-  if is_val e then exprval_of_expr e
-  else let (e', st') = step_expr (e, st) in eval_expr st' e'  
+let eval_expr (st : sysstate) (e : expr) : exprval = 
+  let rec eval st e =
+    if is_val e then exprval_of_expr e
+    else let (e', st') = step_expr (e, st) in eval st' e'
+  in eval st (fold_literals_expr e)
 
 let default_var_value = function 
 | IntBT       -> Int 0
@@ -506,13 +556,22 @@ let default_var_value = function
 | EnumBT _    -> Uint 0
 | ContractBT _-> Addr "0x0"
 
+(* converts the initializer of a state variable to its declared type.
+   The parser represents every integer literal as Int, so e.g. the initializer
+   of "uint constant x = 1" must be turned into a Uint. *)
+let init_var_value (t : base_type) (v : exprval) : exprval = match t, v with
+  | UintBT, Int n when n >= 0 -> Uint n
+  | UintBT, Int _ -> failwith "negative initializer for a uint variable"
+  | IntBT, Uint n -> Int n
+  | _ -> v
+
 (* initialized the contract storage upon deployment *)
 let init_storage (Contract(_,_,vdl,_)) : ide -> exprval =
-  List.fold_left (fun acc (vd : var_decl) -> 
-    let (x,v) = (match vd.ty with 
-      | VarT(t)     -> (vd.name, match vd.init_value with 
-          | None -> default_var_value t 
-          | Some v -> v)
+  List.fold_left (fun acc (vd : var_decl) ->
+    let (x,v) = (match vd.ty with
+      | VarT(t)     -> (vd.name, match vd.init_value with
+          | None -> default_var_value t
+          | Some v -> init_var_value t v)
       | MapT(_,tv)  -> (vd.name, Map (fun _ -> (default_var_value tv)))
     )
     in bind x v acc) 
@@ -524,6 +583,7 @@ let init_sysstate = {
     callstack = [];
     blocknum = 0;
     active = []; 
+    stipend = None;
 }
 
 let exec_cmd (n_steps : int) (c : cmd) (st : sysstate) : exec_state =
@@ -533,7 +593,7 @@ let exec_cmd (n_steps : int) (c : cmd) (st : sysstate) : exec_state =
         let s' = step_cmd s
         in exec_rec_cmd (n-1) s'
       with NoRuleApplies -> s
-    in exec_rec_cmd n_steps (CmdSt (c,st))
+    in exec_rec_cmd n_steps (CmdSt (fold_literals_cmd c,st))
 
 let trace_cmd n_steps (c:cmd) (st : sysstate) : exec_state list =
   let rec trace_rec_cmd n t =
@@ -542,7 +602,7 @@ let trace_cmd n_steps (c:cmd) (st : sysstate) : exec_state list =
         let t' = step_cmd t
         in t::(trace_rec_cmd (n-1) t')
       with NoRuleApplies -> [t]
-  in trace_rec_cmd n_steps (CmdSt(c,st))
+  in trace_rec_cmd n_steps (CmdSt(fold_literals_cmd c,st))
 
 
 (******************************************************************************)
@@ -583,10 +643,12 @@ let exec_tx (n_steps : int) (tx: transaction) (st : sysstate) : (sysstate,string
               false (* deploy=false ==> cannot call constructor *) 
       else (match tx.txargs with 
         | Addr(code)::_ ->
-            (try let c = code |> parse_contract |> preprocess_contract in 
-              { balance=tx.txvalue; storage = init_storage c; code = Some c }, 
-              true (* deploy=true ==> must call constructor *)
-            with _ -> failwith ("exec_tx: syntax error in contract code: " ^ code))
+            let c = (try code |> parse_contract |> preprocess_contract |> add_getters
+              with Failure msg -> failwith ("exec_tx: cannot deploy contract: " ^ msg)
+                 | ex -> failwith ("exec_tx: cannot deploy contract: " ^ Printexc.to_string ex)) in
+            let c = fold_literals_contract c in
+            { balance=tx.txvalue; storage = init_storage c; code = Some c }, 
+            true (* deploy=true ==> must call constructor *)
         | _ -> failwith "exec_tx: the first parameter of a deploy transaction must be the contract code")
     in
     (* executes the called function *)
@@ -604,7 +666,8 @@ let exec_tx (n_steps : int) (tx: transaction) (st : sysstate) : (sysstate,string
               |> bind tx.txto to_state; 
             callstack = st.callstack;
             blocknum = st.blocknum;
-            active = tx.txto :: st.active }
+            active = tx.txto :: st.active;
+            stipend = None }
       | Some (Proc(_,xl,c,_,m,_) as fd)
       | Some (Constr(xl,c,m) as fd) ->
         if m<>Payable && tx.txvalue>0 then 
@@ -631,7 +694,8 @@ let exec_tx (n_steps : int) (tx: transaction) (st : sysstate) : (sysstate,string
                         |> bind tx.txto to_state; 
                       callstack = fr' :: st.callstack;
                       blocknum = st.blocknum;
-                      active = if deploy then tx.txto :: st.active else st.active } in
+                      active = if deploy then tx.txto :: st.active else st.active;
+                      stipend = None } in
           try (match exec_cmd n_steps c st' with
             | St st'' -> Ok (st'' |> pop_callstack)
             | Reverted msg -> Error msg  (* if the command reverts, the new state is st *)

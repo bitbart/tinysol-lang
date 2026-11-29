@@ -1,0 +1,12 @@
+# Tests whose outcome is expected to differ between Forge and tinysol, because
+# tinysol deliberately abstracts some aspects of Solidity/EVM.
+# Format: <file>:<contract>::<test>   # reason
+# These tests are reported as "known" by scripts/conformance.sh, and do not
+# make it fail. A listed test that no longer diverges is reported as "stale".
+
+# receive() called by transfer: tinysol does not count gas. The abstract
+# semantics allows receive() to run out of gas at any point, but the
+# interpreter never takes this choice, while the EVM does when the cost
+# exceeds the 2300 gas stipend.
+contracts/regression/Transfer.t.sol:TransferTest::test_two_reads      # two cold storage reads exceed 2300 gas
+contracts/regression/Transfer.t.sol:TransferTest::test_cold_balance   # storage read + cold BALANCE exceed 2300 gas

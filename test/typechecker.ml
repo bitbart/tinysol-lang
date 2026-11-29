@@ -816,3 +816,152 @@ let%test "test_typecheck_var_mutability_4" = test_typecheck
     function f(int n) external { }
   }"
   false
+(* division and arbitrary-precision literals *)
+
+let%test "test_typecheck_div_1" = test_typecheck
+  "contract C {
+      int x;
+      function f(int y) public returns(int) { x = y * ((1 / 3) * 6); return x; }
+  }"
+  true
+
+let%test "test_typecheck_div_2" = test_typecheck
+  "contract C {
+      int x;
+      function f(int y) public returns(int) { x = y * (2 / 3); return x; }
+  }"
+  false
+
+let%test "test_typecheck_div_3" = test_typecheck
+  "contract C {
+      uint x;
+      function f(uint y) public { x = y / 2 + 7 / 2 * 2; }
+  }"
+  true
+
+let%test "test_typecheck_div_4" = test_typecheck
+  "contract C {
+      int x;
+      function f() public { x = 7 / 2; }
+  }"
+  false
+
+let%test "test_typecheck_div_5" = test_typecheck
+  "contract C {
+      uint x;
+      function f(uint y) public { x = y / 0; }
+  }"
+  false
+
+let%test "test_typecheck_div_6" = test_typecheck
+  "contract C {
+      uint x;
+      function f() public { x = 1 / (2 - 2); }
+  }"
+  false
+
+(* uint and int cannot be mixed *)
+let%test "test_typecheck_div_7" = test_typecheck
+  "contract C {
+      uint x;
+      function f(uint a, int b) public { x = a / b; }
+  }"
+  false
+
+let%test "test_typecheck_div_8" = test_typecheck
+  "contract C {
+      function f() public pure returns(uint) { return (4611686018427387902 * 4) / 8; }
+  }"
+  true
+
+(* non-integer literals can only be compared with literals with the same value *)
+let%test "test_typecheck_div_9" = test_typecheck
+  "contract C {
+      bool b;
+      function f() public { b = 1 / 2 == 2 / 4; }
+  }"
+  true
+
+let%test "test_typecheck_div_10" = test_typecheck
+  "contract C {
+      bool b;
+      function f() public { b = 1 / 3 < 1 / 2; }
+  }"
+  false
+
+let%test "test_typecheck_div_11" = test_typecheck
+  "contract C {
+      bool b;
+      function f() public { b = 1 / 2 == 0; }
+  }"
+  false
+
+(* return *)
+let%test "test_typecheck_return_1" = test_typecheck
+  "contract C {
+      function f() public pure returns(int) { return 2 / 3; }
+  }"
+  false
+
+let%test "test_typecheck_return_2" = test_typecheck
+  "contract C {
+      function f(uint y) public pure returns(uint) { return y; }
+  }"
+  true
+
+let%test "test_typecheck_return_3" = test_typecheck
+  "contract C {
+      function f(int y) public pure returns(uint) { return y; }
+  }"
+  false
+
+let%test "test_typecheck_return_4" = test_typecheck
+  "contract C {
+      function f(uint y) public pure returns(uint) { return (y, y); }
+  }"
+  false
+
+(* receive() must be external and payable, with no parameters and no return values *)
+
+let%test "test_typecheck_receive_1" = test_typecheck
+  "contract C {
+      receive() external payable { }
+  }"
+  true
+
+let%test "test_typecheck_receive_2" = test_typecheck
+  "contract C {
+      receive() public payable { }
+  }"
+  false
+
+let%test "test_typecheck_receive_3" = test_typecheck
+  "contract C {
+      receive() external { }
+  }"
+  false
+
+let%test "test_typecheck_receive_4" = test_typecheck
+  "contract C {
+      receive(int x) external payable { }
+  }"
+  false
+
+let%test "test_typecheck_receive_5" = test_typecheck
+  "contract C {
+      receive() external payable returns (int) { return 1; }
+  }"
+  false
+
+let%test "test_typecheck_receive_6" = test_typecheck
+  "contract C {
+      receive() external view { }
+  }"
+  false
+
+let%test "test_typecheck_receive_7" = test_typecheck
+  "contract C {
+      uint x;
+      receive() payable external { x += msg.value; }
+  }"
+  true

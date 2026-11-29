@@ -1,9 +1,9 @@
 //SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.2;
 
-contract C2 {
-    mapping (uint => uint) m;
-    uint x;
+contract Mappings {
+    mapping (uint => uint) public m;
+    uint public x;
     
     function f(uint k, uint v) public { m[k] = v; }
     

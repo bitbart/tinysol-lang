@@ -1,6 +1,17 @@
 %{
 open Ast
 open Cli_ast
+open Test_ast
+
+(* address literals are case-insensitive: 0x00Ab and 0xab denote the same address *)
+let normalize_addr (a : string) : string =
+  let digits = String.lowercase_ascii (String.sub a 2 (String.length a - 2)) in
+  let rec strip i = if i < String.length digits - 1 && digits.[i] = '0' then strip (i+1) else i in
+  let i = strip 0 in
+  "0x" ^ String.sub digits i (String.length digits - i)
+
+(* the branches of if are not wrapped in a block (blockify adds the needed blocks) *)
+let unblock = function Block([], c) -> c | c -> c
 %}
 
 %token TRUE
@@ -45,6 +56,8 @@ open Cli_ast
 %token EOF
 
 %token CONTRACT
+%token NEW
+%token IS
 %token CONSTR
 %token FUN
 %token RECEIVE
@@ -93,7 +106,7 @@ open Cli_ast
 %left DIV MUL
 
 
-%left CMDSEP
+%nonassoc THEN
 %nonassoc ELSE
 
 %start <contract> contract
@@ -111,6 +124,7 @@ open Cli_ast
 
 %start <transaction> transaction
 %start <cli_cmd> cli_cmd
+%start <test_contract> test_contract
 
 
 %%
@@ -180,6 +194,7 @@ expr:
   | LPAREN; e1 = expr; RPAREN; QMARK; e2 = expr; COLON; e3 = expr { IfE(e1,e2,e3) }
   | INT; LPAREN; e=expr; RPAREN; { IntCast(e) }
   | UINT; LPAREN; e=expr; RPAREN; { UintCast(e) }
+  | ADDR; LPAREN; a=ADDRLIT; RPAREN; { AddrConst(normalize_addr a) }
   | ADDR; LPAREN; e=expr; RPAREN; { AddrCast(e) }
   | PAYABLE; LPAREN; e=expr; RPAREN; { PayableCast(e) }
   | x = ID { Var(x) }
@@ -211,8 +226,15 @@ visibility_t:
   | EXTERNAL  { External }
 ;
 
+(* state variables cannot be external *)
+var_visibility_t:
+  | PUBLIC    { Public }
+  | PRIVATE   { Private }
+  | INTERNAL  { Internal }
+;
+
 opt_var_visibility_t:
-  | v = visibility_t { v }
+  | v = var_visibility_t { v }
   | /* default */ { Internal }
 
 opt_var_mutability_t:
@@ -259,15 +281,20 @@ nonseq_cmd:
   | LPAREN; xl = separated_nonempty_list(ARGSEP,opt_id_decons); RPAREN; TAKES; e = expr; CMDSEP; { Decons(xl,e) }
 ;
 
-cmd:
+(* a single statement: the branches of if are statements, not sequences *)
+stmt:
   | c = nonseq_cmd { c }
-  | c1 = cmd; c2 = cmd { Seq(c1,c2) }
-  | IF LPAREN; e = expr; RPAREN; c1 = nonseq_cmd ELSE c2 = nonseq_cmd { If(e,c1,c2) }
-  | IF LPAREN; e = expr; RPAREN; LBRACE; c1 = cmd; RBRACE; ELSE c2 = nonseq_cmd { If(e,c1,c2) }
-  | IF LPAREN; e = expr; RPAREN; c1 = nonseq_cmd; ELSE LBRACE; c2 = cmd; RBRACE; { If(e,c1,c2) }
-  | IF LPAREN; e = expr; RPAREN; LBRACE; c1 = cmd; RBRACE; ELSE; LBRACE; c2 = cmd; RBRACE { If(e,c1,c2) }
-  | IF LPAREN; e = expr; RPAREN; c1 = cmd { If(e,c1,Skip) }
   | LBRACE; c = cmd; RBRACE { Block([], c) }
+  | LBRACE; RBRACE { Skip }
+  | IF LPAREN; e = expr; RPAREN; c1 = stmt; ELSE; c2 = stmt { If(e, unblock c1, unblock c2) }
+  /* dangling else: an else belongs to the innermost if */
+  | IF LPAREN; e = expr; RPAREN; c1 = stmt %prec THEN { If(e, unblock c1, Skip) }
+;
+
+(* a nonempty sequence of statements *)
+cmd:
+  | c = stmt { c }
+  | c1 = stmt; c2 = cmd { Seq(c1,c2) }
 ;
 
 cmd_eof:
@@ -350,4 +377,71 @@ cli_cmd:
   | ASSERT; LASTREVERTED { LastReverted }
   | ASSERT; NOT; LASTREVERTED { NotLastReverted }
   | BLOCKNUM; TAKES; n = CONST; { SetBlockNum(int_of_string n) }
+;
+
+/******************************************************************************/
+/*            Forge test contracts (the subset executed by tinysol test)      */
+/******************************************************************************/
+
+test_contract:
+  | CONTRACT; c = ID; option(preceded(IS, separated_nonempty_list(ARGSEP, ID))); LBRACE; ml = list(test_member); RBRACE; EOF
+    { TestContract(c, ml) }
+;
+
+test_var_type:
+  | t = var_type { t }
+  | t = ID { VarT(UnknownBT(t)) }
+;
+
+test_var_modifier:
+  | var_visibility_t { }
+  | CONSTANT { }
+  | IMMUTABLE { }
+;
+
+test_fun_modifier:
+  | visibility_t { }
+  | VIEW { }
+  | PURE { }
+  | PAYABLE { }
+;
+
+test_member:
+  | t = test_var_type; list(test_var_modifier); x = ID; r = option(preceded(TAKES, test_rhs)); CMDSEP
+    { TVar(t, x, r) }
+  | FUN; f = ID; LPAREN; al = formal_args; RPAREN; list(test_fun_modifier); LBRACE; b = list(test_stmt); RBRACE
+    { TFun(f, al, b) }
+;
+
+test_rhs:
+  | e = expr { RExpr e }
+  | NEW; c = ID; v = opt_weivalue; LPAREN; al = separated_list(ARGSEP, expr); RPAREN { RNew(c, v, al) }
+;
+
+/* what may follow "target." in a statement */
+test_call_suffix:
+  | f = ID; v = opt_weivalue; LPAREN; al = separated_list(ARGSEP, expr); RPAREN; CMDSEP
+    { fun t -> TCall(t, f, v, al) }
+  | TRANSFER; LPAREN; amt = expr; RPAREN; CMDSEP
+    { fun t -> TTransfer(t, amt) }
+;
+
+/* Statements cannot start with an arbitrary expression: call targets are
+   restricted to x, C(e), address(e), payable(e), this. 
+   This avoids conflicts between internal calls f(..) and casts C(e). */
+test_stmt:
+  | f = ID; LPAREN; al = separated_list(ARGSEP, expr); RPAREN; CMDSEP
+    { TInternal(f, al) }
+  | f = ID; LPAREN; al = separated_list(ARGSEP, expr); RPAREN; DOT; k = test_call_suffix
+    { match al with [e] -> k (UnknownCast(f, e)) | _ -> failwith ("test parser: bad call target " ^ f) }
+  | x = ID; DOT; k = test_call_suffix { k (Var x) }
+  | THIS; DOT; k = test_call_suffix { k This }
+  | ADDR; LPAREN; e = expr; RPAREN; DOT; k = test_call_suffix { k (AddrCast e) }
+  | PAYABLE; LPAREN; e = expr; RPAREN; DOT; k = test_call_suffix { k (PayableCast e) }
+  | x = ID; TAKES; r = test_rhs; CMDSEP { TAssign(x, r) }
+  | x = ID; ADDTAKES; e = expr; CMDSEP { TAssign(x, RExpr(Add(Var x, e))) }
+  | x = ID; SUBTAKES; e = expr; CMDSEP { TAssign(x, RExpr(Sub(Var x, e))) }
+  | vd = local_var_decl; r = option(preceded(TAKES, test_rhs)); CMDSEP { TDecl(vd, r) }
+  | ASSERT; LPAREN; e = expr; RPAREN; CMDSEP { TInternal("assert", [e]) }
+  | NEW; c = ID; v = opt_weivalue; LPAREN; al = separated_list(ARGSEP, expr); RPAREN; CMDSEP { TDiscard(RNew(c, v, al)) }
 ;

@@ -23,7 +23,6 @@ contract EtherStoreAttack {
     uint constant AMOUNT = 1;
 
     constructor(address _etherStoreAddress) {
-        amount = 1;
         etherStore = EtherStore(_etherStoreAddress);
     }
 

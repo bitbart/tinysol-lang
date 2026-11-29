@@ -5,7 +5,7 @@ open Parser
 exception LexerError of string
 }
 
-let white = [' ' '\n' '\t']+
+let white = [' ' '\t']+   (* newlines are handled by read_token, to track line numbers *)
 let letter_or_underscore = ['a'-'z' 'A'-'Z' '_']
 let chr = ['a'-'z' 'A'-'Z' '0'-'9' '_']
 let id = letter_or_underscore chr*
@@ -50,6 +50,8 @@ rule read_token =
   | ":" { COLON }
   | "value" { VALUE }
   | "contract" { CONTRACT }
+  | "new" { NEW }
+  | "is" { IS }
   | "skip" { SKIP }
   | "transfer" { TRANSFER }
   | "="  { TAKES }

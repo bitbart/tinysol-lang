@@ -10,6 +10,7 @@ type exprtype =
   | BoolConstET of bool
   | BoolET
   | IntConstET of int
+  | RatConstET of Q.t     (* literal whose value is not an integer (or exceeds the range of IntConstET) *)
   | IntET
   | UintET
   | AddrET of bool
@@ -21,6 +22,7 @@ let rec string_of_exprtype = function
   | BoolConstET b   -> "bool " ^ (if b then "true" else "false")
   | BoolET          -> "bool"
   | IntConstET n    -> "int " ^ string_of_int n
+  | RatConstET q    -> "rational_const " ^ Q.to_string q
   | IntET           -> "int"
   | UintET          -> "uint"
   | AddrET p        -> "address" ^ (if p then " payable" else "")
@@ -77,6 +79,9 @@ exception EnumDupOption of ide * ide
 exception MapInLocalDecl of ide * ide
 exception FunMutabilityError of ide * fun_mutability_t * fun_mutability_t 
 exception FunNotFoundError of ide 
+exception ReceiveError of string
+exception DivisionByZero of ide * expr
+exception ReturnArityError of ide * int * int
 
 let logfun f s = "(" ^ f ^ ")\t" ^ s 
 
@@ -103,6 +108,9 @@ let string_of_typecheck_error = function
 | MapInLocalDecl (f,x) -> logfun f "mapping " ^ x ^ " not admitted in local declaration" 
 | FunMutabilityError (f,m_declared,m_inferred) -> logfun f "function mutability declared as " ^ (string_of_fun_mutability m_declared) ^ " but inferred as " ^ (string_of_fun_mutability m_inferred)
 | FunNotFoundError (f) -> logfun f "function not found"
+| ReceiveError msg -> logfun "receive" msg
+| ReturnArityError (f,n,m) -> logfun f "returning " ^ string_of_int n ^ " values, but " ^ string_of_int m ^ " are declared"
+| DivisionByZero (f,e) -> logfun f "division by zero in expression " ^ (string_of_expr e)
 | ex -> Printexc.to_string ex
 
 let exprtype_of_decltype = function
@@ -193,6 +201,29 @@ let subtype t0 t1 = match t1 with
   | AddrET _ -> (match t0 with AddrET _ -> true | _ -> false)
   | _ -> t0 = t1
 
+(* Literals have arbitrary precision: arithmetic between literal types is
+   exact, over the rationals. A literal type is IntConstET when its value is
+   an integer, and RatConstET otherwise. Since RatConstET is a subtype of no
+   other type, a non-integer literal can only be combined with other literals. *)
+
+let const_q = function
+  | IntConstET n -> Some (Q.of_int n)
+  | RatConstET q -> Some q
+  | _ -> None
+
+let exprtype_of_q (q : Q.t) : exprtype =
+  if Z.equal (Q.den q) Z.one && Z.fits_int (Q.num q) then IntConstET (Z.to_int (Q.num q))
+  else RatConstET q
+
+(* comparison between literal types. As in Solidity, a non-integer literal
+   can only be compared with a literal with the same value (i.e., same type) *)
+let const_cmp op t1 t2 = match t1, t2, const_q t1, const_q t2 with
+  | IntConstET _, IntConstET _, Some q1, Some q2 -> Some (BoolConstET (op (Q.compare q1 q2) 0))
+  | _, _, Some q1, Some q2 when Q.equal q1 q2 -> Some (BoolConstET (op 0 0))
+  | _ -> None
+
+let is_rat = function RatConstET _ -> true | _ -> false
+
 let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
   | BoolConst b -> Ok (BoolConstET b)
 
@@ -247,7 +278,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Add(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(IntConstET (n1+n2))
+     | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
+        Ok(exprtype_of_q (Q.add (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
@@ -256,7 +288,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Sub(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(IntConstET (n1-n2))
+     | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
+        Ok(exprtype_of_q (Q.sub (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
@@ -265,18 +298,29 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Mul(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(IntConstET (n1*n2))
+     | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
+        Ok(exprtype_of_q (Q.mul (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
      | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)]
      | err1,err2 -> err1 >>+ err2)
 
-  | Div(_) -> failwith "Div: TODO"
+  | Div(e1,e2) ->
+    (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     | Ok(_),Ok(t2) when const_q t2 = Some Q.zero -> Error [DivisionByZero (f,Div(e1,e2))]
+     | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
+        Ok(exprtype_of_q (Q.div (Option.get (const_q t1)) (Option.get (const_q t2))))
+     | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
+     | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
+     | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
+     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)]
+     | err1,err2 -> err1 >>+ err2)
 
   | Eq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(BoolConstET (n1 = n2))
+     | Ok(t1),Ok(t2) when const_cmp (=) t1 t2 <> None -> Ok(Option.get (const_cmp (=) t1 t2))
+     | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when t1=t2-> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
@@ -286,7 +330,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Neq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(BoolConstET (n1 <> n2))
+     | Ok(t1),Ok(t2) when const_cmp (<>) t1 t2 <> None -> Ok(Option.get (const_cmp (<>) t1 t2))
+     | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when t1=t2-> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
@@ -296,7 +341,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Leq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(BoolConstET (n1 <= n2))
+     | Ok(t1),Ok(t2) when const_cmp (<=) t1 t2 <> None -> Ok(Option.get (const_cmp (<=) t1 t2))
+     | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
@@ -305,7 +351,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Lt(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(BoolConstET (n1 < n2))
+     | Ok(t1),Ok(t2) when const_cmp (<) t1 t2 <> None -> Ok(Option.get (const_cmp (<) t1 t2))
+     | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
@@ -314,7 +361,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
     
   | Geq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(BoolConstET (n1 >= n2))
+     | Ok(t1),Ok(t2) when const_cmp (>=) t1 t2 <> None -> Ok(Option.get (const_cmp (>=) t1 t2))
+     | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
@@ -323,7 +371,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | Gt(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(IntConstET n1),Ok(IntConstET n2) -> Ok(BoolConstET (n1 > n2))
+     | Ok(t1),Ok(t2) when const_cmp (>) t1 t2 <> None -> Ok(Option.get (const_cmp (>) t1 t2))
+     | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
@@ -400,7 +449,8 @@ let typecheck_local_decls (f : ide) (vdl : local_var_decl list) = List.fold_left
   (Ok ())
   vdl
 
-let rec typecheck_cmd (f : ide) (edl : enum_decl list) (vdl : all_var_decls) = function 
+(* ret: the return types of the function f *)
+let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl list) (vdl : all_var_decls) = function 
     | Skip -> Ok ()
 
     | Assign(x,e) -> 
@@ -426,17 +476,17 @@ let rec typecheck_cmd (f : ide) (edl : enum_decl list) (vdl : all_var_decls) = f
           | res1,res2,res3 -> typeckeck_result_from_expr_result (res1 >>+ res2 >>+ res3))
 
     | Seq(c1,c2) -> 
-        typecheck_cmd f edl vdl c1
+        typecheck_cmd ~ret f edl vdl c1
         >>
-        typecheck_cmd f edl vdl c2
+        typecheck_cmd ~ret f edl vdl c2
 
     | If(e,c1,c2) -> (match typecheck_expr f edl vdl e with
-          | Ok(BoolConstET true)  -> typecheck_cmd f edl vdl c1
-          | Ok(BoolConstET false) -> typecheck_cmd f edl vdl c2
+          | Ok(BoolConstET true)  -> typecheck_cmd ~ret f edl vdl c1
+          | Ok(BoolConstET false) -> typecheck_cmd ~ret f edl vdl c2
           | Ok(BoolET) -> 
-              typecheck_cmd f edl vdl c1
+              typecheck_cmd ~ret f edl vdl c1
               >>
-              typecheck_cmd f edl vdl c2
+              typecheck_cmd ~ret f edl vdl c2
           | Ok(te) -> Error [TypeError (f,e,te,BoolET)]
           | res -> typeckeck_result_from_expr_result res)
 
@@ -459,7 +509,7 @@ let rec typecheck_cmd (f : ide) (edl : enum_decl list) (vdl : all_var_decls) = f
         typecheck_local_decls f lvdl
         >>
         let vdl' = push_local_decls vdl lvdl in
-        typecheck_cmd f edl vdl' c
+        typecheck_cmd ~ret f edl vdl' c
 
     | ExecBlock(_) -> assert(false) (* should not happen at static time *)
 
@@ -469,7 +519,14 @@ let rec typecheck_cmd (f : ide) (edl : enum_decl list) (vdl : all_var_decls) = f
 
     | ExecProcCall(_) -> assert(false) (* should not happen at static time *)
 
-    | Return(_) -> failwith "TODO: Return"
+    | Return(el) when List.length el <> List.length ret -> Error [ReturnArityError (f, List.length el, List.length ret)]
+    | Return(el) -> List.fold_left2 (fun acc e t ->
+        let te = exprtype_of_decltype t in
+        acc >> (match typecheck_expr f edl vdl e with
+          | Ok(t') when subtype t' te -> Ok()
+          | Ok(t') -> Error [TypeError (f,e,t',te)]
+          | res -> typeckeck_result_from_expr_result res))
+        (Ok ()) el ret
 
 let rec mutability_of_expr e (vdl : local_var_decl list) (fdl : fun_decl list) = match e with
   | BoolConst _ 
@@ -544,7 +601,7 @@ and mutability_of_cmd c (vdl : local_var_decl list) (fdl : fun_decl list) = matc
         (List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) Pure 
         ([e_to; e_value] @ e_args)))
   | ExecProcCall(_) -> assert(false) (* should not happen at static time *)
-  | Return(_) -> failwith "TODO: Return"
+  | Return(el) -> List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) Pure el
 
 and mutability_of_fun (f : ide) (fdl : fun_decl list) : fun_mutability_t option =
   List.fold_left
@@ -564,6 +621,18 @@ let typecheck_fun_mutability f m c (vdl : local_var_decl list) (fdl : fun_decl l
   if leq_mutability m_actual m then Ok() 
   else Error [FunMutabilityError (f,m,m_actual)]
 
+(* receive() must be external and payable, and have no parameters and no return values *)
+let typecheck_receive = function
+  | Proc ("receive",al,_,v,m,ret) ->
+      (if v <> External then Error [ReceiveError "receive function must be external"] else Ok ())
+      >>
+      (if m <> Payable then Error [ReceiveError "receive function must be payable"] else Ok ())
+      >>
+      (if al <> [] then Error [ReceiveError "receive function cannot have parameters"] else Ok ())
+      >>
+      (if ret <> [] then Error [ReceiveError "receive function cannot return values"] else Ok ())
+  | _ -> Ok ()
+
 let typecheck_fun (edl : enum_decl list) (vdl : var_decl list) (fdl : fun_decl list) = function
   | Constr (al,c,m) ->
       no_dup_local_var_decls "constructor" al
@@ -573,12 +642,14 @@ let typecheck_fun (edl : enum_decl list) (vdl : var_decl list) (fdl : fun_decl l
       typecheck_cmd "constructor" edl (merge_var_decls vdl al) c
       >>
       typecheck_constructor_mutability m c al fdl
-  | Proc (f,al,c,_,m,_) ->
+  | Proc (f,al,c,_,m,ret) as fd ->
+      typecheck_receive fd
+      >>
       no_dup_local_var_decls f al
       >> 
       typecheck_local_decls f al
       >>
-      typecheck_cmd f edl (merge_var_decls vdl al) c
+      typecheck_cmd ~ret f edl (merge_var_decls vdl al) c
       >>
       typecheck_fun_mutability f m c al fdl    
 

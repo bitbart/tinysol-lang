@@ -107,11 +107,8 @@ let%test "test_parse_contract_3" = try
   [Proc ("f", [], Assign ("x", BlockNum), Public, NonPayable, [])]))
   with _ -> false
 
-let test_parse (c : string) (b : bool) = try 
-  let _ = parse_contract c 
-  in true
-  with _ -> false
-  |> fun x -> x = b
+let test_parse (c : string) (b : bool) =
+  (try let _ = parse_contract c in true with _ -> false) = b
 
 let%test "test_parse_contract_3" = test_parse 
   "contract C {
@@ -190,11 +187,11 @@ let%test "test_parse_contract_18" = test_parse
 
 let%test "test_parse_contract_19" = test_parse
   "contract C { int private immutable N=1; }"
-  false
+  true
 
-let%test "test_parse_contract_19" = test_parse
+let%test "test_parse_contract_19b" = test_parse
   "contract C { int public constant N=1; }"
-  false
+  true
 
 let%test "test_parse_contract_20" = test_parse
   "contract C { uint x; bool b; function f() public returns (uint,bool) { } }"
@@ -229,3 +226,149 @@ let%test "test_parse_contract_25" = test_parse
     function f() public { require(true); D d; d = D(c); }
   }"
   true
+(* state variables can be public, private or internal, but not external *)
+
+let%test "test_parse_contract_26" = test_parse
+  "contract C {
+    int external x;
+    constructor() { x = 1; }
+    function f() external view returns (int) { return(x); }
+  }"
+  false
+
+let%test "test_parse_contract_27" = test_parse
+  "contract C {
+    int public x;
+    int private y;
+    int internal z;
+    int w;
+    uint public constant N = 1;
+    uint immutable private M = 2;
+    function f() external view returns (int) { return(x); }
+  }"
+  true
+
+let%test "test_parse_contract_28" = test_parse
+  "contract C { mapping (uint => uint) external m; }"
+  false
+
+let%test "test_parse_contract_29" = test_parse
+  "contract C { uint constant external N = 1; }"
+  false
+
+(* parsing of function declarations and function calls
+   (formerly contracts/c3.sol). These contracts are only meant to be parsed:
+   they are not well-typed (e.g., f4 returns a value but declares no return
+   type, and f5 is declared twice) *)
+
+let%test "test_parse_funcall_0" = test_parse
+  "contract C {
+    function g() public returns(uint) { return 1; }
+  }"
+  true
+
+let%test "test_parse_funcall_all" = test_parse
+  "contract C3 {
+    uint x;
+    C c;
+
+    // test parsing of function declarations and function calls
+    function f0() public { }
+    function f1() public { x = c.g(); }
+    function f2() public { x = c.g{value:1+2}(1,true); }
+    function f3() public { x = c.g{value:x}(1+1); }
+    function f4() public { return x; }
+    function f5() public { if (1+1>1) return x; else return 2; }
+    function f5() public { if (1+1>1) { return x; return 1; } else return 2; }
+    function f6() public { return c.g(); }
+    function f7() public { c.g{value:1}(); }
+    function f8() public { if (c.g()) c.g{value:1}(); else c.g(); }
+    function f9() public returns (uint) { return 1; }
+    function f10() public returns(int) { }
+    function f11() public returns(address) { skip; }
+    function f12() public returns(address payable) { skip; }
+  }"
+  true
+
+let%test "test_parse_funcall_1" = test_parse
+  "contract C3 { uint x; C c; function f0() public { } }"
+  true
+
+let%test "test_parse_funcall_2" = test_parse
+  "contract C3 { uint x; C c; function f1() public { x = c.g(); } }"
+  true
+
+let%test "test_parse_funcall_3" = test_parse
+  "contract C3 { uint x; C c; function f2() public { x = c.g{value:1+2}(1,true); } }"
+  true
+
+let%test "test_parse_funcall_4" = test_parse
+  "contract C3 { uint x; C c; function f3() public { x = c.g{value:x}(1+1); } }"
+  true
+
+let%test "test_parse_funcall_5" = test_parse
+  "contract C3 { uint x; C c; function f4() public { return x; } }"
+  true
+
+let%test "test_parse_funcall_6" = test_parse
+  "contract C3 { uint x; C c; function f5() public { if (1+1>1) return x; else return 2; } }"
+  true
+
+let%test "test_parse_funcall_7" = test_parse
+  "contract C3 { uint x; C c; function f5() public { if (1+1>1) { return x; return 1; } else return 2; } }"
+  true
+
+let%test "test_parse_funcall_8" = test_parse
+  "contract C3 { uint x; C c; function f6() public { return c.g(); } }"
+  true
+
+let%test "test_parse_funcall_9" = test_parse
+  "contract C3 { uint x; C c; function f7() public { c.g{value:1}(); } }"
+  true
+
+let%test "test_parse_funcall_10" = test_parse
+  "contract C3 { uint x; C c; function f8() public { if (c.g()) c.g{value:1}(); else c.g(); } }"
+  true
+
+let%test "test_parse_funcall_11" = test_parse
+  "contract C3 { uint x; C c; function f9() public returns (uint) { return 1; } }"
+  true
+
+let%test "test_parse_funcall_12" = test_parse
+  "contract C3 { uint x; C c; function f10() public returns(int) { } }"
+  true
+
+let%test "test_parse_funcall_13" = test_parse
+  "contract C3 { uint x; C c; function f11() public returns(address) { skip; } }"
+  true
+
+let%test "test_parse_funcall_14" = test_parse
+  "contract C3 { uint x; C c; function f12() public returns(address payable) { skip; } }"
+  true
+
+(* if: the branches are single statements, the statements after an if without
+   else are not part of its branch, else-if chains, dangling else *)
+
+let%test "test_parse_if_1" = test_parse_cmd
+  "if (b) x = 1; y = 2;"
+  (Seq(If(Var "b", Assign("x",IntConst 1), Skip), Assign("y",IntConst 2)))
+
+let%test "test_parse_if_2" = test_parse_cmd
+  "if (b) { x = 1; } y = 2;"
+  (Seq(If(Var "b", Assign("x",IntConst 1), Skip), Assign("y",IntConst 2)))
+
+let%test "test_parse_if_3" = test_parse_cmd
+  "if (b) x = 1; else if (c) x = 2; else x = 3;"
+  (If(Var "b", Assign("x",IntConst 1), If(Var "c", Assign("x",IntConst 2), Assign("x",IntConst 3))))
+
+let%test "test_parse_if_4" = test_parse_cmd
+  "if (b) if (c) x = 1; else x = 2;"
+  (If(Var "b", If(Var "c", Assign("x",IntConst 1), Assign("x",IntConst 2)), Skip))
+
+let%test "test_parse_if_5" = test_parse_cmd
+  "if (b) { } else { x = 1; y = 2; }"
+  (If(Var "b", Skip, Seq(Assign("x",IntConst 1), Assign("y",IntConst 2))))
+
+let%test "test_parse_if_6" = test_parse_cmd
+  "if (b) return 0; x = 1; return 2;"
+  (Seq(If(Var "b", Return [IntConst 0], Skip), Seq(Assign("x",IntConst 1), Return [IntConst 2])))

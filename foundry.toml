@@ -1,0 +1,11 @@
+# Foundry configuration: Forge tests (*.t.sol) are run both by `forge test`
+# and by `dune exec tinysol test`. See README.md.
+[profile.default]
+src = "contracts"
+test = "contracts"
+out = "out"
+cache_path = "cache"
+libs = ["deps"]
+remappings = ["forge-std/=deps/forge-std/src/"]
+# contracts using tinysol-only features (not valid Solidity)
+skip = ["contracts/examples/EtherStoreAttack.sol", "contracts/regression/fun*/**"]

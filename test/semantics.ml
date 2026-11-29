@@ -500,6 +500,7 @@ let%test "test_proc_9" = test_exec_fun
       constructor() payable { c = \"0xC\"; } 
       function dp(uint amt) public { c.f{value:amt}(); }
       function wd(uint amt) public { c.g(amt); } 
+      receive() external payable { }
   }"
   ["0xA:0xD.dp(10)"; "0xA:0xD.wd(5)"] 
   [("0xC","this.balance==5"); ("0xD","this.balance==95")]
@@ -1199,3 +1200,176 @@ let%test "test_fun_mutability_18" = test_exec_tx
   }"
   ["0xA:0xC.g()"; "0xA:0xC.f()"] 
   ["x==3"]
+
+(* initializers of state variables take the declared type *)
+
+let c_init = "contract C {
+    uint constant MIN = 2;
+    uint immutable cap = 10;
+    int constant OFFSET = 3;
+    uint x = 5;
+    int y = 7;
+    uint total;
+
+    function deposit() public payable {
+        require(msg.value >= MIN);
+        require(total + msg.value <= cap);
+        total += msg.value;
+    }
+    function incX(uint n) public { x = x + n; }
+    function shiftY(int n) public { y = y + n - OFFSET; }
+}"
+
+let%test "test_init_value_1" = test_exec_tx
+  c_init
+  ["0xA:0xC.deposit{value: 2}()"; "0xA:0xC.deposit{value: 8}()"]
+  ["total==10"]
+
+let%test "test_init_value_2" = test_exec_tx
+  c_init
+  ["0xA:0xC.deposit{value: 1}()"; "0xA:0xC.deposit{value: 6}()"; "0xA:0xC.deposit{value: 5}()"]
+  ["total==6"]
+
+let%test "test_init_value_3" = test_exec_tx
+  c_init
+  ["0xA:0xC.incX(3)"; "0xA:0xC.shiftY(1)"]
+  ["x==8"; "y==5"]
+
+(* division: literal expressions are evaluated with arbitrary precision,
+   while division between runtime values truncates towards zero *)
+
+let c_div = "contract C {
+    int x;
+    uint u;
+    bool b;
+    function f(int y) public { x = y * ((1 / 3) * 6); }
+    function g(int y) public { x = y * 1 / 3 * 6; }
+    function sdiv(int a, int c) public { x = a / c; }
+    function sdivNeg(int a, int c) public { x = (0 - a) / c; }
+    function sdivNeg2(int a, int c) public { x = a / (0 - c); }
+    function udiv(uint a, uint c) public { u = a / c; }
+    function big() public { u = (4611686018427387902 * 4) / 8; }
+    function cmp() public { b = (1 / 3) * 3 == 1; }
+}"
+
+let%test "test_div_1" = test_exec_tx
+  c_div
+  ["0xA:0xC.f(5)"]
+  ["x==10"]
+
+let%test "test_div_2" = test_exec_tx
+  c_div
+  ["0xA:0xC.g(5)"]
+  ["x==6"]
+
+let%test "test_div_3" = test_exec_tx
+  c_div
+  ["0xA:0xC.udiv(7,2)"]
+  ["u==3"]
+
+let%test "test_div_4" = test_exec_tx
+  c_div
+  ["0xA:0xC.sdivNeg(7,2)"]
+  ["x==-3"]
+
+let%test "test_div_5" = test_exec_tx
+  c_div
+  ["0xA:0xC.sdivNeg2(7,2)"; "0xA:0xC.sdiv(10,4)"]
+  ["x==2"]
+
+(* division by zero reverts *)
+let%test "test_div_6" = test_exec_tx
+  c_div
+  ["0xA:0xC.udiv(7,2)"; "0xA:0xC.udiv(1,0)"]
+  ["u==3"]
+
+let%test "test_div_7" = test_exec_tx
+  c_div
+  ["0xA:0xC.big()"; "0xA:0xC.cmp()"]
+  ["u==2305843009213693951"; "b"]
+
+(* a non-integer literal in a non-literal context makes the deploy fail *)
+let%test "test_div_8" =
+  let src = "contract C { int x; function f(int y) public { x = y * (2 / 3); } }" in
+  let st = init_sysstate |> faucet "0xA" 100 in
+  match exec_tx 1000 { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[Addr src]; txvalue=0; } st with
+  | Error _ -> true
+  | Ok _ -> false
+
+(* transfer to a contract executes its receive() with 2300 gas *)
+
+let d_transfer = "contract D { 
+    constructor() payable { } 
+    function f(address a) public { payable(a).transfer(1); } 
+}"
+
+let%test "test_transfer_receive_1" = test_exec_fun
+  "contract C { receive() external payable { require(msg.value == 1); } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==1"); ("0xD","this.balance==99")]
+
+(* receive() cannot write storage *)
+let%test "test_transfer_receive_2" = test_exec_fun
+  "contract C { uint x; receive() external payable { x += 1; } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==0"); ("0xD","this.balance==100"); ("0xC","x==0")]
+
+(* no receive(): the transfer reverts *)
+let%test "test_transfer_receive_3" = test_exec_fun
+  "contract C { uint x; function g() public { } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==0"); ("0xD","this.balance==100")]
+
+(* reading storage is allowed (gas units are not counted: in the EVM, two cold
+   storage reads would exceed 2300 gas, but the abstract semantics allows
+   receive() to succeed, as well as to run out of gas) *)
+let%test "test_transfer_receive_4" = test_exec_fun
+  "contract C { uint x; receive() external payable { require(x == 0); } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==1")]
+
+let%test "test_transfer_receive_5" = test_exec_fun
+  "contract C { uint x; uint y; receive() external payable { require(x == y); } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==1")]
+
+(* after receive() returns, the restrictions no longer apply *)
+let%test "test_transfer_receive_6" = test_exec_fun
+  "contract C { receive() external payable { } }"
+  "contract D { 
+      uint x; uint y;
+      constructor() payable { } 
+      function f(address a) public { payable(a).transfer(1); x = 1; y = x + 1; } 
+  }"
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==1"); ("0xD","y==2")]
+
+(* the restrictions also apply to the functions called by receive() *)
+let%test "test_transfer_receive_7" = test_exec_fun
+  "contract C { uint x; receive() external payable { this.g(); } function g() public { x = 1; } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==0"); ("0xD","this.balance==100"); ("0xC","x==0")]
+
+(* calls without ETH are allowed *)
+let%test "test_transfer_receive_8" = test_exec_fun
+  "contract C { uint x; receive() external payable { this.g(); } function g() public view { require(x == 0); } }"
+  d_transfer
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==1")]
+
+(* sending ETH is not allowed *)
+let%test "test_transfer_receive_9" = test_exec_fun
+  "contract C { receive() external payable { payable(msg.sender).transfer(1); } }"
+  "contract D { 
+      constructor() payable { } 
+      function f(address a) public { payable(a).transfer(2); } 
+      receive() external payable { }
+  }"
+  ["0xA:0xD.f(\"0xC\")"]
+  [("0xC","this.balance==0"); ("0xD","this.balance==100")]

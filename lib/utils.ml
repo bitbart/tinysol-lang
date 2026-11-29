@@ -146,7 +146,9 @@ let read_contract_in_file contract_name filename =
     then
       let j = skip_spaces (i + 8) in
       let k = j + String.length contract_name in
+      let is_ident_char c = match c with 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' -> true | _ -> false in
       if k <= len && String.sub content j (String.length contract_name) = contract_name
+         && (k = len || not (is_ident_char content.[k]))
       then i
       else find_contract (i + 1)
     else
@@ -309,8 +311,11 @@ let parse_cmd (s : string) : cmd =
 
 let parse_contract (s : string) : contract =
   let lexbuf = Lexing.from_string s in
-  let ast = Parser.contract Lexer.read_token lexbuf in
-  ast
+  try Parser.contract Lexer.read_token lexbuf
+  with Parser.Error ->
+    let pos = Lexing.lexeme_start_p lexbuf in
+    failwith (Printf.sprintf "syntax error at line %d, column %d, near \"%s\""
+      pos.pos_lnum (pos.pos_cnum - pos.pos_bol + 1) (Lexing.lexeme lexbuf))
 
 let parse_transaction (s : string) : transaction =
   let lexbuf = Lexing.from_string s in
@@ -452,3 +457,124 @@ let resolve_unknown_contract (Contract(c,enums,vdl,fdl)) =
 (******************************************************************************)
 
 let preprocess_contract c = c |> blockify_contract |> resolve_unknown_contract 
+
+(******************************************************************************)
+(*        Literal folding: integer literals have arbitrary precision          *)
+(******************************************************************************)
+
+(* In Solidity, expressions built only from literals are evaluated with
+   arbitrary precision, over the rationals: e.g. (1/3)*6 evaluates to 2.
+   Before execution, maximal literal subexpressions are folded into integer
+   constants. A literal whose value is not an integer (e.g. 2/3) cannot be
+   used outside literal expressions: the typechecker rejects it, and folding
+   fails. *)
+
+exception NonIntegerLiteral of expr
+exception LiteralDivByZero of expr
+
+(* rational value of e, if e is built only from integer literals *)
+let rec q_of_literal (e : expr) : Q.t option =
+  let bin op a b = match q_of_literal a, q_of_literal b with
+    | Some qa, Some qb -> Some (op qa qb)
+    | _ -> None in
+  match e with
+  | IntConst n -> Some (Q.of_int n)
+  | Add(a,b) -> bin Q.add a b
+  | Sub(a,b) -> bin Q.sub a b
+  | Mul(a,b) -> bin Q.mul a b
+  | Div(a,b) -> (match q_of_literal a, q_of_literal b with
+    | Some _, Some qb when Q.equal qb Q.zero -> raise (LiteralDivByZero e)
+    | Some qa, Some qb -> Some (Q.div qa qb)
+    | _ -> None)
+  | _ -> None
+
+(* applies f to the immediate subexpressions of e *)
+let map_subexpr (f : expr -> expr) (e : expr) : expr = match e with
+  | BoolConst _ | IntConst _ | IntVal _ | UintVal _ | AddrConst _
+  | BlockNum | This | Var _ | EnumOpt _ | ExecFunCall _ -> e
+  | MapR(a,b) -> MapR(f a, f b)
+  | BalanceOf a -> BalanceOf(f a)
+  | Not a -> Not(f a)
+  | And(a,b) -> And(f a, f b)
+  | Or(a,b) -> Or(f a, f b)
+  | Add(a,b) -> Add(f a, f b)
+  | Sub(a,b) -> Sub(f a, f b)
+  | Mul(a,b) -> Mul(f a, f b)
+  | Div(a,b) -> Div(f a, f b)
+  | Eq(a,b) -> Eq(f a, f b)
+  | Neq(a,b) -> Neq(f a, f b)
+  | Leq(a,b) -> Leq(f a, f b)
+  | Lt(a,b) -> Lt(f a, f b)
+  | Geq(a,b) -> Geq(f a, f b)
+  | Gt(a,b) -> Gt(f a, f b)
+  | IfE(a,b,c) -> IfE(f a, f b, f c)
+  | IntCast a -> IntCast(f a)
+  | UintCast a -> UintCast(f a)
+  | AddrCast a -> AddrCast(f a)
+  | PayableCast a -> PayableCast(f a)
+  | UnknownCast(x,a) -> UnknownCast(x, f a)
+  | EnumCast(x,a) -> EnumCast(x, f a)
+  | ContractCast(x,a) -> ContractCast(x, f a)
+  | FunCall(a,g,v,al) -> FunCall(f a, g, f v, List.map f al)
+
+let rec fold_literals_expr (e : expr) : expr =
+  (* comparisons between literals are folded only when some side is not an
+     integer, since a non-integer literal has no runtime representation *)
+  let is_int q = Z.equal (Q.den q) Z.one in
+  let cmp op a b = match q_of_literal a, q_of_literal b with
+    | Some qa, Some qb when not (is_int qa && is_int qb) -> Some (BoolConst (op (Q.compare qa qb) 0))
+    | _ -> None in
+  let folded_cmp = match e with
+    | Eq(a,b)  -> cmp (=) a b
+    | Neq(a,b) -> cmp (<>) a b
+    | Leq(a,b) -> cmp (<=) a b
+    | Lt(a,b)  -> cmp (<) a b
+    | Geq(a,b) -> cmp (>=) a b
+    | Gt(a,b)  -> cmp (>) a b
+    | _ -> None in
+  match folded_cmp with
+  | Some e' -> e'
+  | None -> match e with
+    | IntConst _ -> e
+    | _ -> match q_of_literal e with
+      | Some q when is_int q && Z.fits_int (Q.num q) -> IntConst (Z.to_int (Q.num q))
+      | Some _ -> raise (NonIntegerLiteral e)
+      | None -> map_subexpr fold_literals_expr e
+
+let rec fold_literals_cmd (c : cmd) : cmd =
+  let fe = fold_literals_expr in
+  match c with
+  | Skip | Decl _ -> c
+  | Assign(x,e)   -> Assign(x, fe e)
+  | Decons(xl,e)  -> Decons(xl, fe e)
+  | MapW(x,ek,ev) -> MapW(x, fe ek, fe ev)
+  | Seq(c1,c2)    -> Seq(fold_literals_cmd c1, fold_literals_cmd c2)
+  | If(e,c1,c2)   -> If(fe e, fold_literals_cmd c1, fold_literals_cmd c2)
+  | Send(e1,e2)   -> Send(fe e1, fe e2)
+  | Req e         -> Req(fe e)
+  | Return el     -> Return(List.map fe el)
+  | Block(vdl,c)  -> Block(vdl, fold_literals_cmd c)
+  | ExecBlock c   -> ExecBlock(fold_literals_cmd c)
+  | ProcCall(e_to,f,e_value,e_args) -> ProcCall(fe e_to, f, fe e_value, List.map fe e_args)
+  | ExecProcCall c -> ExecProcCall(fold_literals_cmd c)
+
+let fold_literals_contract (Contract(c,el,vdl,fdl)) =
+  Contract(c, el, vdl, List.map (function
+    | Constr(al,cmd,m) -> Constr(al, fold_literals_cmd cmd, m)
+    | Proc(f,al,cmd,v,m,ret) -> Proc(f, al, fold_literals_cmd cmd, v, m, ret)) fdl)
+
+(******************************************************************************)
+(*        Getters: public state variables x get an external view function x   *)
+(******************************************************************************)
+
+let add_getters (Contract(c,el,vdl,fdl)) =
+  let has_fun x = List.exists (function Proc(f,_,_,_,_,_) -> f=x | Constr _ -> false) fdl in
+  let getters = List.filter_map (fun (vd : var_decl) ->
+    if vd.visibility <> Public || has_fun vd.name then None
+    else match vd.ty with
+      | VarT t -> Some (Proc(vd.name, [], Return [Var vd.name], External, View, [t]))
+      | MapT(tk,tv) ->
+        let k = "__key" in
+        Some (Proc(vd.name, [{ ty = VarT tk; name = k }], Return [MapR(Var vd.name, Var k)], External, View, [tv])))
+    vdl
+  in Contract(c, el, vdl, fdl @ getters)

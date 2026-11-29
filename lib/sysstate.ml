@@ -29,6 +29,8 @@ type sysstate = {
   callstack: frame list;
   blocknum: int;
   active: addr list; (* set of all active addresses (for debugging) *)
+  stipend: int option;       (* Some d iff executing a receive() triggered by transfer,
+                                where d is the length of the callstack when receive() was called *)
 }
 
 (* execution state of a command *)
@@ -47,6 +49,39 @@ type exec_state =
 let pop_callstack (st : sysstate) : sysstate = match st.callstack with
     [] -> failwith "empty call stack"
   | _::fl -> { st with callstack = fl } 
+
+(* pops the frame of a called function. Popping the frame of a receive()
+   triggered by transfer ends the restrictions on that call *)
+let pop_frame (st : sysstate) : sysstate =
+  let st' = pop_callstack st in
+  match st'.stipend with
+  | Some d when List.length st'.callstack < d -> { st' with stipend = None }
+  | _ -> st'
+
+(******************************************************************************)
+(*                    Restrictions on receive() called by transfer            *)
+(******************************************************************************)
+
+(* transfer forwards only 2300 gas to the receive() of the recipient contract.
+   Tinysol does not count gas units: it abstracts the stipend as follows.
+   - Operations that always fail in the EVM with at most 2300 gas revert:
+     storage writes (EIP-2200), and calls or transfers that send ETH (they
+     cost at least 9000 gas). This also applies to the functions called by
+     receive(), which receive even less gas.
+   - All the other operations are allowed. In the EVM they may run out of
+     gas, depending on their cost: the abstract semantics of tinysol allows
+     a receive() called by transfer to revert at any point (out of gas),
+     but this interpreter never takes this nondeterministic choice.
+   Hence, a receive() called by transfer never has persistent effects: its
+   only observable outcome is whether the transfer succeeds or reverts. *)
+
+let stipend_error what = failwith ("out of gas (transfer forwards only 2300 gas): " ^ what)
+
+let check_sstore (st : sysstate) (x : ide) : unit =
+  if st.stipend <> None then stipend_error ("storage write of " ^ x)
+
+let check_value_transfer (st : sysstate) (a : addr) (value : int) : unit =
+  if st.stipend <> None && value > 0 then stipend_error ("sending ETH to " ^ a)
 
 let push_callstack (fr : frame) (st : sysstate) : sysstate = 
   { st with callstack = fr :: st.callstack }
