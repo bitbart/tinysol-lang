@@ -65,6 +65,28 @@ contract Forwarder {
     }
 }
 
+// a client contract where anyone can trigger a withdraw
+contract Puller {
+    Bank bank;
+
+    constructor(address b) { bank = Bank(b); }
+
+    function deposit() public payable { bank.deposit{value: msg.value}(); }
+
+    function pull(uint amt) public { bank.withdraw(amt); }
+
+    receive() external payable { }
+}
+
+// a client contract that, when it receives ETH, makes a Puller withdraw
+contract Trigger {
+    Puller p;
+
+    constructor(address p_) { p = Puller(payable(p_)); }
+
+    receive() external payable { p.pull(5); }
+}
+
 contract BankTest is Test {
     Bank bank;
     address a = makeAddr("a");
@@ -229,6 +251,37 @@ contract BankTest is Test {
         bank.withdraw(10);
         assertEq(a.balance, 110);
         assertEq(address(f).balance, 0);
+        assertEq(address(bank).balance, 0);
+    }
+
+    // Counterexample to the property credit-dec-onlyif-withdraw:
+    //   if the credit of a user A is decreased after a transaction (of the Bank contract),
+    //   then that transaction must be a withdraw where A is the sender.
+    // Here A is a contract p, and the transaction is a withdraw of another contract t,
+    // whose receive() makes p withdraw: the credit of p decreases.
+    // (With transfer, the property would hold: the receive() of t would only get 2300 gas,
+    // which do not suffice to update the credit of p.)
+    function test_credit_dec_onlyif_withdraw_violated() public {
+        Puller p = new Puller(address(bank));
+        Trigger t = new Trigger(address(p));
+        vm.prank(a);
+        p.deposit{value: 10}();
+        vm.deal(address(t), 10);
+        vm.prank(address(t));
+        bank.deposit{value: 10}();
+
+        // the transaction is a withdraw of t, but the credit of p decreases (from 10 to 5)
+        vm.prank(address(t));
+        bank.withdraw(10);
+        assertEq(address(t).balance, 10);
+        assertEq(address(p).balance, 5);
+        assertEq(address(bank).balance, 5);
+
+        // the credit of p is now 5
+        vm.expectRevert();
+        p.pull(6);
+        p.pull(5);
+        assertEq(address(p).balance, 10);
         assertEq(address(bank).balance, 0);
     }
 }
