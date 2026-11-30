@@ -816,6 +816,80 @@ let%test "test_typecheck_var_mutability_4" = test_typecheck
     function f(int n) external { }
   }"
   false
+
+let%test "test_typecheck_var_mutability_5" = test_typecheck
+  "contract C {
+    int constant N=1;
+    constructor() { N+=2; }
+  }"
+  false
+
+let%test "test_typecheck_var_mutability_6" = test_typecheck
+  "contract C {
+    bool constant B=true;
+    constructor() { (B, ) = msg.sender.call(\"\"); }
+  }"
+  false
+
+let%test "test_typecheck_var_mutability_7" = test_typecheck
+  "contract C {
+    int constant N=1;
+    function f() external { if (N==1) { N=2; } }
+  }"
+  false
+
+(* locals and parameters shadow constants *)
+let%test "test_typecheck_var_mutability_8" = test_typecheck
+  "contract C {
+    int constant N=1;
+    function f(int N) external { N=2; }
+    function g() external { int N; N=3; }
+  }"
+  true
+
+(* immutables: assigned only in the constructor, even if initialized, and possibly more than once *)
+let%test "test_typecheck_var_mutability_9" = test_typecheck
+  "contract C {
+    int immutable N=1;
+    int immutable M;
+    constructor() { N=2; M=3; M=4; }
+  }"
+  true
+
+let%test "test_typecheck_var_mutability_10" = test_typecheck
+  "contract C {
+    int immutable N;
+    function f() external { N=2; }
+  }"
+  false
+
+let%test "test_typecheck_var_mutability_11" = test_typecheck
+  "contract C {
+    bool immutable B;
+    constructor() { (B, ) = msg.sender.call(\"\"); }
+    function f() external { (B, ) = msg.sender.call(\"\"); }
+  }"
+  false
+
+(* uninitialized immutables are allowed (solc >= 0.8.21) *)
+let%test "test_typecheck_var_mutability_12" = test_typecheck
+  "contract C {
+    int immutable N;
+    function f() external view returns(int) { return N; }
+  }"
+  true
+
+let%test "test_typecheck_var_mutability_13" = test_typecheck
+  "contract C {
+    mapping (int => int) constant m;
+  }"
+  false
+
+let%test "test_typecheck_var_mutability_14" = test_typecheck
+  "contract C {
+    mapping (int => int) immutable m;
+  }"
+  false
 (* division and arbitrary-precision literals *)
 
 let%test "test_typecheck_div_1" = test_typecheck

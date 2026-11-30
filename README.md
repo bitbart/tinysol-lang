@@ -106,7 +106,11 @@ Not supported, or different:
 - integers are OCaml native integers (63 bits): no `uint256` overflow, and no overflow checks;
   integer literals in the source must fit in 63 bits (but literal expressions are evaluated with
   arbitrary precision);
-- state variables must be declared before the functions.
+- state variables must be declared before the functions;
+- initializers of state variables (including `constant` and `immutable` ones) must be literals:
+  Solidity also admits expressions (e.g., `int constant M = N + 1;`). As in Solidity, `constant`
+  variables must be initialized and can never be assigned, while `immutable` variables can only
+  be assigned in the constructor (possibly more than once, even when initialized, as in solc ≥ 0.8.21).
 
 ## Testing contracts with Forge
 

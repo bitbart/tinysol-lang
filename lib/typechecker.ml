@@ -69,6 +69,8 @@ let typeckeck_result_from_expr_result (out : typecheck_expr_result) : typecheck_
 exception TypeError of ide * expr * exprtype * exprtype
 exception NotMapError of ide * expr
 exception ImmutabilityError of ide * ide
+exception ConstantAssignError of ide * ide
+exception StateVarDeclError of ide * string
 exception UndeclaredVar of ide * ide
 exception MultipleDecl of ide
 exception MultipleLocalDecl of ide * ide
@@ -100,6 +102,8 @@ let string_of_typecheck_error = function
     " but is expected to have type " ^ string_of_exprtype t2
 | NotMapError (f,e) -> logfun f (string_of_expr e) ^ " is not a mapping"
 | ImmutabilityError (f,x) -> logfun f "variable " ^ x ^ " was declared as immutable, but is used as mutable"
+| ConstantAssignError (f,x) -> logfun f "cannot assign to constant variable " ^ x
+| StateVarDeclError (x,msg) -> "state variable " ^ x ^ ": " ^ msg
 | UndeclaredVar (f,x) -> logfun f "variable " ^ x ^ " is not declared"
 | MultipleDecl x -> "variable " ^ x ^ " is declared multiple times"
 | MultipleLocalDecl (f,x) -> logfun f "variable " ^ x ^ " is declared multiple times"
@@ -448,8 +452,18 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | ExecLowCall(_) -> assert(false) (* this should not happen at static time *)
 
-let is_immutable (x : ide) (vdl : var_decl list) = 
-  List.fold_left (fun acc (vd : var_decl) -> acc || (vd.name=x && vd.mutability<>Mutable)) false vdl
+(* check_assignable f x avdl: checks that the variable x can be assigned in function f.
+   As in Solidity:
+   - constant state variables cannot be assigned anywhere (not even in the constructor);
+   - immutable state variables can only be assigned in the constructor
+     (also when they have an initializer, and possibly multiple times: solc >= 0.8.21).
+   Local variables (and parameters) shadow state variables with the same name. *)
+let check_assignable (f : ide) (x : ide) (avdl : all_var_decls) : typecheck_result =
+  if List.exists (fun (vd : local_var_decl) -> vd.name = x) (get_local_var_decls avdl) then Ok ()
+  else match List.find_opt (fun (vd : var_decl) -> vd.name = x) (get_state_var_decls avdl) with
+    | Some { mutability = Constant; _ } -> Error [ConstantAssignError (f,x)]
+    | Some { mutability = Immutable; _ } when f <> "constructor" -> Error [ImmutabilityError (f,x)]
+    | _ -> Ok ()
 
 let typecheck_local_decls (f : ide) (vdl : local_var_decl list) = List.fold_left
   (fun acc vd -> match vd.ty with 
@@ -463,13 +477,11 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
     | Skip -> Ok ()
 
     | Assign(x,e) -> 
-        (* the immutable modifier is not checked for the constructor *)
-        if f <> "constructor" && is_immutable x (get_state_var_decls vdl) then Error [ImmutabilityError (f,x)]
-        else (
-          match typecheck_expr f edl vdl e,typecheck_expr f edl vdl (Var x) with
+        check_assignable f x vdl
+        >>
+        (match typecheck_expr f edl vdl e,typecheck_expr f edl vdl (Var x) with
           | Ok(te),Ok(tx) -> if subtype te tx then Ok() else Error [TypeError (f,e,te,tx)]
-          | res1,res2 -> typeckeck_result_from_expr_result (res1 >>+ res2)
-        )
+          | res1,res2 -> typeckeck_result_from_expr_result (res1 >>+ res2))
 
     | Decons(xl, (LowCall(e_to,e_value,_,e_args) as e)) ->
         (match xl with
@@ -478,8 +490,7 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
         >>
         (* the success flag must be assigned to a mutable bool variable *)
         (match xl with
-          | Some x :: _ when f <> "constructor" && is_immutable x (get_state_var_decls vdl) -> Error [ImmutabilityError (f,x)]
-          | Some x :: _ -> (match typecheck_expr f edl vdl (Var x) with
+          | Some x :: _ -> check_assignable f x vdl >> (match typecheck_expr f edl vdl (Var x) with
             | Ok(BoolET) -> Ok ()
             | Ok(tx) -> Error [TypeError (f,e,BoolET,tx)]
             | res -> typeckeck_result_from_expr_result res)
@@ -741,9 +752,23 @@ let typecheck_enums (edl : enum_decl list) =
     - Error log otherwise, where log explains the reasons of the failed checks     
  *)
 
+(* As in Solidity:
+   - constant state variables must be initialized in their declaration;
+   - mappings cannot be constant or immutable. *)
+let typecheck_state_var_decls (vdl : var_decl list) : typecheck_result =
+  List.fold_left (fun acc (vd : var_decl) -> acc >> (match vd with
+    | { ty = MapT _; mutability = Constant; _ } -> Error [StateVarDeclError (vd.name, "mappings cannot be constant")]
+    | { ty = MapT _; mutability = Immutable; _ } -> Error [StateVarDeclError (vd.name, "mappings cannot be immutable")]
+    | { mutability = Constant; init_value = None; _ } -> Error [StateVarDeclError (vd.name, "constant variables must be initialized")]
+    | _ -> Ok ()))
+  (Ok ()) vdl
+
 let typecheck_contract (Contract(_,edl,vdl,fdl)) : typecheck_result =
   (* no multiply declared enums *)
   typecheck_enums edl 
+  >>
+  (* constants are initialized; mappings are mutable *)
+  typecheck_state_var_decls vdl
   >>
   (* no multiply declared state variables *)
   no_dup_var_decls vdl
