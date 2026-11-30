@@ -43,6 +43,17 @@ contract NoReceive {
     function withdraw(uint amt) public { bank.withdraw(amt); }
 }
 
+// a client contract that, when it receives ETH, deposits all its balance in the bank
+contract Redepositor {
+    Bank bank;
+
+    constructor(address b) { bank = Bank(b); }
+
+    receive() external payable {
+        bank.deposit{value: address(this).balance}();
+    }
+}
+
 contract BankTest is Test {
     Bank bank;
     address a = makeAddr("a");
@@ -164,5 +175,27 @@ contract BankTest is Test {
         vm.prank(b);
         bank.withdraw(50);
         assertEq(b.balance, 100);
+    }
+
+    // Counterexample to the property `assets-dec-onlyif-deposit`:
+    //   if the ETH balance of a user A is decreased after a transaction (of the Bank contract),
+    //   then that transaction must be a `deposit` where A is the sender.
+    //
+    // Here A is a contract whose `receive()` deposits in the bank more than it receives:
+    // the balance of A decreases in a `withdraw` transaction.
+    // (With `transfer`, the property would hold: the `receive()` of A would only get 2300 gas,
+    // which do not suffice to deposit.)
+    function test_assets_dec_onlyif_deposit_violated() public {
+        Redepositor r = new Redepositor(address(bank));
+        vm.deal(address(r), 10);
+        vm.prank(address(r));
+        bank.deposit{value: 5}();
+        assertEq(address(r).balance, 5);
+
+        // the transaction is a withdraw, but the balance of A decreases (from 5 to 0)
+        vm.prank(address(r));
+        bank.withdraw(5);
+        assertEq(address(r).balance, 0);
+        assertEq(address(bank).balance, 10);
     }
 }
