@@ -87,6 +87,15 @@ contract Trigger {
     receive() external payable { p.pull(5); }
 }
 
+// a client contract that, when it receives ETH, deposits it in the bank on behalf of a Puller
+contract DepositForwarder {
+    Puller p;
+
+    constructor(address p_) { p = Puller(payable(p_)); }
+
+    receive() external payable { p.deposit{value: msg.value}(); }
+}
+
 contract BankTest is Test {
     Bank bank;
     address a = makeAddr("a");
@@ -281,6 +290,57 @@ contract BankTest is Test {
         vm.expectRevert();
         p.pull(6);
         p.pull(5);
+        assertEq(address(p).balance, 10);
+        assertEq(address(bank).balance, 0);
+    }
+
+    // Counterexample to the property credit-inc-onlyif-deposit:
+    //   if the credit of a user A is increased after a transaction (of the Bank contract),
+    //   then that transaction must be a deposit where A is the sender.
+    // Here A is a contract whose receive() deposits in the bank all its balance:
+    // the credit of A increases in a withdraw transaction.
+    // (With transfer, the property would hold: the receive() of A would only get 2300 gas,
+    // which do not suffice to deposit.)
+    function test_credit_inc_onlyif_deposit_violated() public {
+        Redepositor r = new Redepositor(address(bank));
+        vm.deal(address(r), 10);
+        vm.prank(address(r));
+        bank.deposit{value: 5}();
+
+        // the transaction is a withdraw, but the credit of A increases (from 5 to 10)
+        vm.prank(address(r));
+        bank.withdraw(5);
+        assertEq(address(r).balance, 0);
+        assertEq(address(bank).balance, 10);
+
+        // the credit of A is now 10
+        vm.prank(address(r));
+        vm.expectRevert();
+        bank.withdraw(11);
+        vm.prank(address(r));
+        bank.withdraw(10);
+    }
+
+    // Another counterexample to credit-inc-onlyif-deposit, where A is not the sender:
+    // A is a contract p, and the transaction is a withdraw of another contract t,
+    // whose receive() deposits the received ETH on behalf of p: the credit of p increases.
+    function test_credit_inc_onlyif_deposit_violated_2() public {
+        Puller p = new Puller(address(bank));
+        DepositForwarder t = new DepositForwarder(address(p));
+        vm.deal(address(t), 10);
+        vm.prank(address(t));
+        bank.deposit{value: 10}();
+
+        // the transaction is a withdraw of t, but the credit of p increases (from 0 to 10)
+        vm.prank(address(t));
+        bank.withdraw(10);
+        assertEq(address(t).balance, 0);
+        assertEq(address(bank).balance, 10);
+
+        // the credit of p is now 10
+        vm.expectRevert();
+        p.pull(11);
+        p.pull(10);
         assertEq(address(p).balance, 10);
         assertEq(address(bank).balance, 0);
     }
