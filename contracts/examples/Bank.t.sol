@@ -54,6 +54,17 @@ contract Redepositor {
     }
 }
 
+// a client contract that forwards the ETH it receives to a given address
+contract Forwarder {
+    address dst;
+
+    constructor(address d) { dst = d; }
+
+    receive() external payable {
+        payable(dst).transfer(msg.value);
+    }
+}
+
 contract BankTest is Test {
     Bank bank;
     address a = makeAddr("a");
@@ -197,5 +208,27 @@ contract BankTest is Test {
         bank.withdraw(5);
         assertEq(address(r).balance, 0);
         assertEq(address(bank).balance, 10);
+    }
+
+    // Counterexample to the property assets-inc-onlyif-withdraw:
+    //   if the ETH balance of a user A is increased after a transaction (of the Bank contract),
+    //   then that transaction must be a withdraw where A is the sender.
+    // Here a contract f withdraws, and its receive() forwards the ETH to A:
+    // the balance of A increases in a withdraw transaction where A is not the sender.
+    // (With transfer, the property would hold: the receive() of f would only get 2300 gas,
+    // which do not suffice to send ETH.)
+    function test_assets_inc_onlyif_withdraw_violated() public {
+        Forwarder f = new Forwarder(a);
+        vm.deal(address(f), 10);
+        vm.prank(address(f));
+        bank.deposit{value: 10}();
+        assertEq(a.balance, 100);
+
+        // the transaction is a withdraw of f, but the balance of a increases (from 100 to 110)
+        vm.prank(address(f));
+        bank.withdraw(10);
+        assertEq(a.balance, 110);
+        assertEq(address(f).balance, 0);
+        assertEq(address(bank).balance, 0);
     }
 }
