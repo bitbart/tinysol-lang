@@ -12,6 +12,11 @@ let normalize_addr (a : string) : string =
 
 (* the branches of if are not wrapped in a block (blockify adds the needed blocks) *)
 let unblock = function Block([], c) -> c | c -> c
+
+(* functions must have exactly one visibility specifier *)
+let proc f al atl ret c = match Modifiers.split_attrs f atl with
+  | (Some v, m, mods) -> (Proc(f,al,c,v,m,ret), mods)
+  | (None, _, _) -> failwith ("function " ^ f ^ ": missing visibility specifier")
 %}
 
 %token TRUE
@@ -88,6 +93,8 @@ let unblock = function Block([], c) -> c | c -> c
 %token IMMUTABLE
 %token CONSTANT
 %token RETURNS 
+%token MODIFIER
+%token UNDERSCORE
 
 %token FAUCET
 %token DEPLOY
@@ -117,7 +124,7 @@ let unblock = function Block([], c) -> c | c -> c
 %type <var_decl> var_decl
 %type <local_var_decl> local_var_decl
 %type <visibility_t> visibility_t
-%type <fun_decl> fun_decl
+%type <fun_decl * Modifiers.modifier_inv list> fun_decl
 %type <cmd> cmd
 %type <local_var_decl list> formal_args
 %type <expr> expr 
@@ -133,7 +140,21 @@ let unblock = function Block([], c) -> c | c -> c
 %%
 
 contract:
-  | opt_pragma; CONTRACT; c=ID; LBRACE; el = list(enum_decl); vdl = contract_vars; fdl = list(fun_decl); RBRACE; EOF { Contract(c,el,vdl,fdl) }
+  | opt_pragma; CONTRACT; c=ID; LBRACE; ml = list(contract_member); RBRACE; EOF { Modifiers.make_contract c ml }
+;
+
+(* contract members can be declared in any order *)
+contract_member:
+  | e = enum_decl { Modifiers.MEnum e }
+  | vd = var_decl; CMDSEP { Modifiers.MVar vd }
+  | md = modifier_decl { Modifiers.MMod md }
+  | fd = fun_decl { Modifiers.MFun (fst fd, snd fd) }
+;
+
+/* modifier m(T1 x1, ...) { c }, where c contains the placeholder _; (the parameters are optional) */
+modifier_decl:
+  | MODIFIER; m = ID; pl = loption(delimited(LPAREN, separated_list(ARGSEP, local_var_decl), RPAREN)); LBRACE; c = opt_cmd; RBRACE
+    { { Modifiers.mname = m; mparams = pl; mbody = c } }
 ;
 
 rel_version:
@@ -145,10 +166,6 @@ opt_pragma:
   | PRAGMA; SOLIDITY; rel_version; VERSION; CMDSEP { }
   | PRAGMA; SOLIDITY; CARET; VERSION; CMDSEP { }
   | /* empty */ { }
-
-contract_vars:
-  | vd = var_decl; CMDSEP; l = contract_vars { vd::l }
-  | /* empty */ { [] }
 
 enum_decl:
   | ENUM; x = ID; LBRACE; ol = separated_list(ARGSEP, ID); RBRACE { Enum(x,ol) }; 
@@ -287,6 +304,8 @@ nonseq_cmd:
   | x = ID; LSQUARE; ek = expr; RSQUARE; SUBTAKES; ev = expr; CMDSEP; { MapW(x,ek,Sub(MapR(Var x,ek),ev)) }
   | rcv = expr; DOT; TRANSFER; LPAREN; amt=expr; RPAREN; CMDSEP; { Send(rcv,amt) }
   | vd = local_var_decl; CMDSEP; { Decl(vd) }
+  /* the placeholder _ in modifiers */
+  | UNDERSCORE; CMDSEP; { Placeholder }
   | e_to = expr; DOT; f = ID; e_value = opt_weivalue; LPAREN; e_args = separated_list(ARGSEP, expr); RPAREN; CMDSEP; { ProcCall(e_to,f,e_value,e_args) }
   | LPAREN; xl = separated_nonempty_list(ARGSEP,opt_id_decons); RPAREN; TAKES; e = expr; CMDSEP; { Decons(xl,e) }
   /* (bool b, ) = e; declares b (used for the result of low-level calls) */
@@ -331,17 +350,29 @@ opt_payable:
   | PAYABLE { true }
   | /* empty */ { false }
 
-fun_modifiers:
-  | v = visibility_t; m = opt_fun_mutability_t { (v,m) }
-  | m = opt_fun_mutability_t; v = visibility_t { (v,m) }
+(* visibility, mutability, and modifier invocations, in any order *)
+fun_attr:
+  | v = visibility_t { Modifiers.AVis v }
+  | PURE { Modifiers.AMut Pure }
+  | VIEW { Modifiers.AMut View }
+  | PAYABLE { Modifiers.AMut Payable }
+  | m = ID { Modifiers.AMod (m, []) }
+  | m = ID; LPAREN; el = separated_list(ARGSEP, expr); RPAREN { Modifiers.AMod (m, el) }
+;
 
 fun_decl:
-  /* constructor(al) payable? { c } */ 
-  | CONSTR; LPAREN; al = formal_args; RPAREN; m = opt_fun_mutability_t; LBRACE; c = opt_cmd; RBRACE { Constr(al,c,m) }
-  /* function f(al) [public|private]? payable? returns(r)? { c } */
-  | FUN; f = ID; LPAREN; al = formal_args; RPAREN; fmod = fun_modifiers; ret = opt_returns; LBRACE; c = opt_cmd; RBRACE { Proc(f,al,c,fst fmod,snd fmod,ret) }
-  | RECEIVE; LPAREN; al = formal_args; RPAREN; fmod = fun_modifiers; ret = opt_returns; LBRACE; c = opt_cmd; RBRACE { Proc("receive",al,c,fst fmod,snd fmod,ret) }
-  | FALLBACK; LPAREN; al = formal_args; RPAREN; fmod = fun_modifiers; ret = opt_returns; LBRACE; c = opt_cmd; RBRACE { Proc("fallback",al,c,fst fmod,snd fmod,ret) }
+  /* constructor(al) [payable] [modifiers] { c } */ 
+  | CONSTR; LPAREN; al = formal_args; RPAREN; atl = list(fun_attr); LBRACE; c = opt_cmd; RBRACE
+    { match Modifiers.split_attrs "constructor" atl with
+      | (None, m, mods) -> (Constr(al,c,m), mods)
+      | (Some _, _, _) -> failwith "constructor: visibility specifiers are not allowed" }
+  /* function f(al) visibility [mutability] [modifiers] returns(r)? { c } */
+  | FUN; f = ID; LPAREN; al = formal_args; RPAREN; atl = list(fun_attr); ret = opt_returns; LBRACE; c = opt_cmd; RBRACE
+    { proc f al atl ret c }
+  | RECEIVE; LPAREN; al = formal_args; RPAREN; atl = list(fun_attr); ret = opt_returns; LBRACE; c = opt_cmd; RBRACE
+    { proc "receive" al atl ret c }
+  | FALLBACK; LPAREN; al = formal_args; RPAREN; atl = list(fun_attr); ret = opt_returns; LBRACE; c = opt_cmd; RBRACE
+    { proc "fallback" al atl ret c }
 ;
 
 formal_args:

@@ -4,6 +4,45 @@ pragma solidity >= 0.8.2;
 import {Test} from "forge-std/Test.sol";
 import {Bank} from "./Bank.sol";
 
+// a client contract of the bank. Its receive() writes the storage (this is possible
+// because withdraw uses a low-level call, which forwards all the gas: with transfer,
+// it would revert), and possibly re-enters withdraw
+contract Client {
+    Bank bank;
+    uint public received;
+    uint public reenter;    // number of reentrant calls to withdraw
+    uint amount;
+
+    constructor(address b) { bank = Bank(b); }
+
+    function deposit() public payable { bank.deposit{value: msg.value}(); }
+
+    function withdraw(uint amt, uint n) public {
+        amount = amt;
+        reenter = n;
+        bank.withdraw(amt);
+    }
+
+    receive() external payable {
+        received += msg.value;
+        if (reenter > 0) {
+            reenter -= 1;
+            bank.withdraw(amount);
+        }
+    }
+}
+
+// a client contract that cannot receive ETH
+contract NoReceive {
+    Bank bank;
+
+    constructor(address b) { bank = Bank(b); }
+
+    function deposit() public payable { bank.deposit{value: msg.value}(); }
+
+    function withdraw(uint amt) public { bank.withdraw(amt); }
+}
+
 contract BankTest is Test {
     Bank bank;
     address a = makeAddr("a");
@@ -60,5 +99,70 @@ contract BankTest is Test {
         vm.prank(a);
         vm.expectRevert();
         bank.withdraw(0);
+    }
+
+    // the low-level call executes the receive() of the client, which can write the storage
+    function test_withdraw_contract() public {
+        Client c = new Client(address(bank));
+        vm.prank(a);
+        c.deposit{value: 20}();
+        assertEq(address(bank).balance, 20);
+
+        c.withdraw(15, 0);
+        assertEq(c.received(), 15);
+        assertEq(address(c).balance, 15);
+        assertEq(address(bank).balance, 5);
+    }
+
+    // if the call fails, withdraw reverts, and the credit is not decreased
+    function test_withdraw_rejected() public {
+        NoReceive c = new NoReceive(address(bank));
+        vm.prank(a);
+        c.deposit{value: 20}();
+
+        vm.expectRevert();
+        c.withdraw(10);
+        assertEq(address(bank).balance, 20);
+        assertEq(address(c).balance, 0);
+
+        // the credit is still 20
+        vm.expectRevert();
+        c.withdraw(21);
+    }
+
+    // reentrancy: since the credit is decreased before the call, a client can only
+    // withdraw its own credit, also through reentrant calls
+    function test_reentrancy() public {
+        Client c = new Client(address(bank));
+        vm.prank(a);
+        c.deposit{value: 10}();
+        vm.prank(b);
+        bank.deposit{value: 50}();
+
+        // withdraw 5, and then 5 more from receive()
+        c.withdraw(5, 1);
+        assertEq(c.received(), 10);
+        assertEq(address(c).balance, 10);
+        assertEq(address(bank).balance, 50);
+    }
+
+    // a reentrant withdraw that exceeds the credit makes the whole withdraw revert
+    function test_reentrancy_exceeds_credit() public {
+        Client c = new Client(address(bank));
+        vm.prank(a);
+        c.deposit{value: 10}();
+        vm.prank(b);
+        bank.deposit{value: 50}();
+
+        vm.expectRevert();
+        c.withdraw(5, 2);
+        assertEq(c.received(), 0);
+        assertEq(address(c).balance, 0);
+        assertEq(address(bank).balance, 60);
+
+        // b can still withdraw all its credit
+        vm.prank(b);
+        bank.withdraw(50);
+        assertEq(b.balance, 100);
     }
 }

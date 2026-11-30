@@ -59,6 +59,15 @@ let dispatch (Contract(_,_,_,fdl) as c) (sg : string option) : (fun_decl * bool)
 
 let is_low_call = function LowCall _ | ExecLowCall _ -> true | _ -> false
 
+let default_var_value = function 
+| IntBT       -> Int 0
+| UintBT      -> Uint 0
+| BoolBT      -> Bool false
+| AddrBT _    -> Addr "0x0"
+| UnknownBT _ -> assert(false) (* should not happen after contract preprocessing *)
+| EnumBT _    -> Uint 0
+| ContractBT _-> Addr "0x0"
+
 let rec step_expr (e,st) = match e with
   | e when is_val e -> raise NoRuleApplies
 
@@ -360,7 +369,12 @@ let rec step_expr (e,st) = match e with
                 active = st.active;
                 stipend = st.stipend;
                 checkpoints = st.checkpoints } in
-    let c = get_cmd_from_fun fdecl in
+    (* as in Solidity, a function that terminates without return
+       returns the default values of its return types *)
+    let c = match fdecl with
+      | Proc(_,_,c,_,_,(_ :: _ as ret)) ->
+          Seq(c, Return (List.map (fun t -> expr_of_exprval (default_var_value t)) ret))
+      | _ -> get_cmd_from_fun fdecl in
     (ExecFunCall(c), st')
 
   | FunCall(e_to,f,e_value,e_args) when is_val e_to && is_val e_value -> 
@@ -473,6 +487,7 @@ and step_cmd = function
   | CmdSt(c,st) -> (match c with
 
     | Skip -> St st
+    | Placeholder -> assert(false) (* should not happen after modifier expansion *)
 
     | Assign(x,e) when is_val e ->
       (* x is a local variable *)
@@ -677,15 +692,6 @@ let eval_expr (st : sysstate) (e : expr) : exprval =
     if is_val e then exprval_of_expr e
     else let (e', st') = step_expr (e, st) in eval st' e'
   in eval st (fold_literals_expr e)
-
-let default_var_value = function 
-| IntBT       -> Int 0
-| UintBT      -> Uint 0
-| BoolBT      -> Bool false
-| AddrBT _    -> Addr "0x0"
-| UnknownBT _ -> assert(false) (* should not happen after contract preprocessing *)
-| EnumBT _    -> Uint 0
-| ContractBT _-> Addr "0x0"
 
 (* converts the initializer of a state variable to its declared type.
    The parser represents every integer literal as Int, so e.g. the initializer

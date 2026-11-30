@@ -101,12 +101,32 @@ Not supported, or different:
   negative `int` passed to a `uint` parameter becomes a large `uint`);
 - `call` and `fallback` are keywords, so they cannot be used as identifiers.
 
+### Modifiers
+
+Supported, with the same semantics as in Solidity:
+- `modifier m(T1 x1, ...) { ... _; ... }`, also without parameters (`modifier m { ... }`);
+- invocations in the headers of functions, constructors, `receive()` and `fallback()`, in any order
+  w.r.t. visibility and mutability (e.g., `function f(uint v) public onlyOwner atLeast(v, 3) { ... }`),
+  with or without `()` when there are no arguments; modifiers are applied from left to right, and
+  the arguments of a modifier are evaluated when the modifier is entered;
+- any number of `_`, also within conditionals (e.g., `if (c) { _; }`: when the body is not executed,
+  the function returns the default values).
+
+Modifiers are expanded at parse time (the typechecker and the interpreter only see ordinary
+functions): the function body is inlined in place of `_`, and the parameters of the modifier become
+local variables, renamed to avoid clashes. Since inlining differs from the Solidity semantics in two
+cases, TinySol rejects them:
+- `return` in a function whose modifier has code after `_` (in Solidity, `return` only exits the
+  function body, and the rest of the modifier is still executed), or that has more than one `_`;
+- a function parameter with the same name as a (state) variable used by one of its modifiers.
+
+Not supported: `virtual`/`override` modifiers (TinySol has no inheritance). `_` is a keyword.
+
 ### Other differences
 
 - integers are OCaml native integers (63 bits): no `uint256` overflow, and no overflow checks;
   integer literals in the source must fit in 63 bits (but literal expressions are evaluated with
   arbitrary precision);
-- state variables must be declared before the functions;
 - initializers of state variables (including `constant` and `immutable` ones) must be literals:
   Solidity also admits expressions (e.g., `int constant M = N + 1;`). As in Solidity, `constant`
   variables must be initialized and can never be assigned, while `immutable` variables can only
@@ -130,10 +150,10 @@ Forge dependencies live in `deps/` (instead of the usual `lib/`, which contains 
 
 ### Organization of the tests
 
-- [contracts/examples](contracts/examples): sample contracts (Bank, Crowdfund, EtherStore, EtherStoreCall, PriceBet,
+- [contracts/examples](contracts/examples): sample contracts (Bank, Crowdfund, Escrow, EtherStore, EtherStoreCall, PriceBet,
   SimpleTransfer, Vault), each with its Forge test (`*.t.sol`);
 - [contracts/regression](contracts/regression): regression tests of specific features of tinysol
-  (e.g., division, constants, `transfer`), and of the bugs fixed along the way.
+  (e.g., division, constants, `transfer`, modifiers), and of the bugs fixed along the way.
 
 ### Writing a test
 

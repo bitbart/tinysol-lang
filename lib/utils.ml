@@ -433,6 +433,7 @@ let rec resolve_unknown_expr enums = function
 let rec resolve_unknown_cmd enums = function
   | Skip          -> Skip
   | Decl _        -> assert(false) (* should not happen after blockify *)
+  | Placeholder   -> assert(false) (* should not happen after modifier expansion *)
   | Assign(x,e)   -> Assign(x,resolve_unknown_expr enums e)
   | Decons(xl,e)  -> Decons(xl, resolve_unknown_expr enums e)
   | MapW(x,ek,ev) -> MapW(x,resolve_unknown_expr enums ek,resolve_unknown_expr enums ev)
@@ -547,7 +548,7 @@ let rec fold_literals_expr (e : expr) : expr =
 let rec fold_literals_cmd (c : cmd) : cmd =
   let fe = fold_literals_expr in
   match c with
-  | Skip | Decl _ -> c
+  | Skip | Decl _ | Placeholder -> c
   | Assign(x,e)   -> Assign(x, fe e)
   | Decons(xl,e)  -> Decons(xl, fe e)
   | MapW(x,ek,ev) -> MapW(x, fe ek, fe ev)

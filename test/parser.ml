@@ -404,3 +404,86 @@ let%test "test_parse_lowcall_5" = test_parse
 let%test "test_parse_lowcall_6" = test_parse
   "contract C { function f(address a) public { (bool b, bytes memory d) = a.call(\"\"); } }"
   false
+
+(********************************************************************************
+ modifiers (expanded at parse time)
+ ********************************************************************************)
+
+let fun_body (c : string) (f : ide) : cmd =
+  match parse_contract c with
+  | Contract(_,_,_,fdl) -> (match List.find (function Proc(g,_,_,_,_,_) -> g = f | Constr _ -> f = "constructor") fdl with
+    | Proc(_,_,b,_,_,_) | Constr(_,b,_) -> b)
+
+let%test "test_parse_modifier_1" =
+  fun_body
+    "contract C { uint x; modifier m(uint v) { require(v > 0); _; } function f(uint n) public m(n) { x = n; } }" "f"
+  = Block([], Seq(Decl { ty = VarT(UintBT); name = "m$0$v" },
+               Seq(Assign("m$0$v", Var "n"),
+                   Seq(Req(Gt(Var "m$0$v", IntConst 0)), Block([], Assign("x", Var "n"))))))
+
+(* without parameters; modifiers are applied from left to right *)
+let%test "test_parse_modifier_2" =
+  fun_body
+    "contract C { uint x; modifier a { x = 1; _; } modifier b() { _; x = 2; } function f() public a b() { x = 3; } }" "f"
+  = Seq(Assign("x", IntConst 1), Seq(Block([], Assign("x", IntConst 3)), Assign("x", IntConst 2)))
+
+(* modifiers can be declared after their use, and state variables after functions *)
+let%test "test_parse_modifier_3" = test_parse
+  "contract C {
+      constructor() m { }
+      function f() m external payable { }
+      modifier m { _; }
+      uint x;
+      function g() public view m returns (uint) { return x; }
+      receive() external m payable { }
+      fallback() m external { }
+  }"
+  true
+
+let%test "test_parse_modifier_4" = test_parse
+  "contract C { function f() public m { } }"
+  false (* undeclared modifier *)
+
+let%test "test_parse_modifier_5" = test_parse
+  "contract C { modifier m(uint v) { _; } function f() public m { } }"
+  false (* wrong number of arguments *)
+
+let%test "test_parse_modifier_6" = test_parse
+  "contract C { modifier m { _; } modifier m { _; } function f() public m { } }"
+  false (* duplicate modifier *)
+
+let%test "test_parse_modifier_7" = test_parse
+  "contract C { function f() public { _; } }"
+  false (* _ outside modifiers *)
+
+let%test "test_parse_modifier_8" = test_parse
+  "contract C { uint x; modifier m { _; x = 1; } function f() public m returns (uint) { return 1; } }"
+  false (* return in a function whose modifier has code after _ *)
+
+let%test "test_parse_modifier_9" = test_parse
+  "contract C { uint x; modifier m { x = 1; if (x > 0) { _; } } function f() public m returns (uint) { return 1; } }"
+  true (* _ in tail position *)
+
+let%test "test_parse_modifier_10" = test_parse
+  "contract C { uint x; modifier m { require(x > 0); _; } function f(uint x) public m { } }"
+  false (* the parameter x shadows the state variable x used by the modifier *)
+
+let%test "test_parse_modifier_11" = test_parse
+  "contract C { modifier m(uint x) { require(x > 0); _; } function f(uint x) public m(x) { } }"
+  true (* the modifier parameter x is renamed *)
+
+let%test "test_parse_modifier_12" = test_parse
+  "contract C { modifier m { _; } function f() m { } }"
+  false (* missing visibility *)
+
+let%test "test_parse_modifier_13" = test_parse
+  "contract C { modifier m { _; } function f() public pure view m { } }"
+  false (* multiple mutability specifiers *)
+
+let%test "test_parse_modifier_14" = test_parse
+  "contract C { modifier m { _; } constructor() public m { } }"
+  false (* visibility of constructors *)
+
+let%test "test_parse_modifier_15" = test_parse
+  "contract C { modifier m { _; _; } function f() public m returns (uint) { return 1; } }"
+  false (* return with multiple placeholders *)

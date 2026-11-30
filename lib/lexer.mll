@@ -86,6 +86,8 @@ rule read_token =
   | "immutable" { IMMUTABLE }
   | "constant" { CONSTANT }
   | "returns" { RETURNS }
+  | "modifier" { MODIFIER }
+  | "_" { UNDERSCORE }
   | "faucet" { FAUCET }
   | "deploy" { DEPLOY }
   | "assert" { ASSERT }

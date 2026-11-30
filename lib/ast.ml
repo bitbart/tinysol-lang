@@ -69,6 +69,7 @@ and cmd =
   | ProcCall of expr * ide * expr * expr list
   | ExecProcCall of cmd                 (* Runtime only: c is the cmd being reduced *)
   | Return of expr list
+  | Placeholder                         (* Parse-time only: _ in modifiers, eliminated by Modifiers.make_contract *)
 
 (* Base types *)
 

@@ -1460,3 +1460,45 @@ let%test "test_lowcall_6" = test_exec_fun
   }"
   ["0xA:0xD.f(\"0xC\")"]
   [("0xC","this.balance==2"); ("0xC","x==0")]
+
+(********************************************************************************
+ modifiers
+ ********************************************************************************)
+
+let c_mod = "contract C {
+    uint x;
+    uint t;
+    address owner;
+    constructor() { owner = msg.sender; }
+    modifier onlyOwner { require(msg.sender == owner); _; }
+    modifier log(uint d) { t = t * 10 + d; _; t = t * 10 + d; }
+    modifier inc() { x = x + 1; _; }
+    modifier check(uint v) { require(v == x); _; }
+    function f() public onlyOwner { x = 7; }
+    function g() public log(1) log(2) { t = t * 10 + 3; }
+    function h() public inc check(x) { x = x + 10; }
+    function k() public log(1) check(5) { }
+}"
+
+let%test "test_modifier_1" = test_exec_tx c_mod ["0xB:0xC.f()"] ["x==0"]
+let%test "test_modifier_2" = test_exec_tx c_mod ["0xA:0xC.f()"] ["x==7"]
+let%test "test_modifier_3" = test_exec_tx c_mod ["0xA:0xC.g()"] ["t==12321"]
+(* the arguments of check are evaluated after inc has incremented x *)
+let%test "test_modifier_4" = test_exec_tx c_mod ["0xA:0xC.h()"] ["x==11"]
+(* check fails: the effects of log are reverted *)
+let%test "test_modifier_5" = test_exec_tx c_mod ["0xA:0xC.k()"] ["t==0"]
+let%test "test_modifier_6" = test_exec_tx c_mod ["0xA:0xC.f()"; "0xA:0xC.k()"] ["t==0"]
+
+(* a function that terminates without return returns the default values *)
+let%test "test_default_return_1" = test_exec_fun
+  "contract C { 
+      function f(bool b) public pure returns (uint) { if (b) return 5; }
+      function g() public pure returns (bool, int) { }
+  }"
+  "contract D {
+      uint y; uint z;
+      constructor() payable { }
+      function run(address a) public { y = C(a).f(true); z = C(a).f(false); }
+  }"
+  ["0xA:0xD.run(\"0xC\")"]
+  [("0xD","y==5"); ("0xD","z==0")]

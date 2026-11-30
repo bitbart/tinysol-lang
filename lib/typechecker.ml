@@ -475,6 +475,7 @@ let typecheck_local_decls (f : ide) (vdl : local_var_decl list) = List.fold_left
 (* ret: the return types of the function f *)
 let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl list) (vdl : all_var_decls) = function 
     | Skip -> Ok ()
+    | Placeholder -> assert(false) (* should not happen after modifier expansion *)
 
     | Assign(x,e) -> 
         check_assignable f x vdl
@@ -633,7 +634,7 @@ let rec mutability_of_expr e (vdl : local_var_decl list) (fdl : fun_decl list) =
   | ExecLowCall(_) -> assert(false) (* this should not happen at static time *)
 
 and mutability_of_cmd c (vdl : local_var_decl list) (fdl : fun_decl list) = match c with
-  | Skip -> Pure
+  | Skip | Placeholder -> Pure
   | Assign(x,e) -> 
     let m = 
       if List.mem x (List.map (fun (vd : local_var_decl) -> vd.name) vdl) then Pure 

@@ -50,7 +50,7 @@ let rec vars_of_expr = function
   | ExecLowCall(c) -> vars_of_cmd c
 
 and vars_of_cmd = function
-  | Skip -> []
+  | Skip | Placeholder -> []
   | Decl(vd) -> [vd.name]
   | Assign(x,e) -> union [x] (vars_of_expr e)
   | Decons(xl,e) -> union (List.filter_map Fun.id xl) (vars_of_expr e)
@@ -167,6 +167,7 @@ and string_of_expr_list el =
 
 and string_of_cmd = function
   | Skip -> "skip;"
+  | Placeholder -> "_;"
   | Decl d -> string_of_local_var_decl d ^ " ;"
   | Assign(x,e) -> x ^ " = " ^ string_of_expr e ^ ";"
   | Decons(xl,e) -> "(" ^ String.concat ", " (List.map (function Some x -> x | None -> "") xl) ^ ") = " ^ string_of_expr e ^ ";"

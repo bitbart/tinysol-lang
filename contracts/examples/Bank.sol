@@ -14,6 +14,7 @@ contract Bank {
 
         credits[msg.sender] -= amount;
 
-        payable(msg.sender).transfer(amount);
+        (bool success,) = msg.sender.call{value: amount}("");
+        require(success);
     }
 }
