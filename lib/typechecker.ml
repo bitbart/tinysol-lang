@@ -86,6 +86,8 @@ exception FallbackError of string
 exception LowCallError of ide * string
 exception DivisionByZero of ide * expr
 exception ReturnArityError of ide * int * int
+exception DeconsError of ide * string
+exception CallError of ide * string
 
 let logfun f s = "(" ^ f ^ ")\t" ^ s 
 
@@ -117,6 +119,8 @@ let string_of_typecheck_error = function
 | ReceiveError msg -> logfun "receive" msg
 | FallbackError msg -> logfun "fallback" msg
 | LowCallError (f,msg) -> logfun f msg
+| DeconsError (f,msg) -> logfun f msg
+| CallError (f,msg) -> logfun f msg
 | ReturnArityError (f,n,m) -> logfun f "returning " ^ string_of_int n ^ " values, but " ^ string_of_int m ^ " are declared"
 | DivisionByZero (f,e) -> logfun f "division by zero in expression " ^ (string_of_expr e)
 | ex -> Printexc.to_string ex
@@ -126,27 +130,49 @@ let exprtype_of_decltype = function
   | UintBT        -> UintET
   | BoolBT        -> BoolET
   | AddrBT(b)     -> AddrET(b)
-  | EnumBT _      -> UintET
+  | EnumBT x      -> EnumET x
   | ContractBT x  -> ContractET x 
   | UnknownBT _   -> assert(false) (* should not happen after preprocessing *)
 
-(* typechecker functions take as input the list of variable declarations:
-  - var_decl:       state variables 
-  - local_var_decl: local variables
-  The type all_var_decls encapsulates the list of these variables.
+(* typechecker functions take as input an environment, consisting of:
+  - svars:      the state variables 
+  - lvars:      the local variables (including the parameters of the function)
+  - cname:      the name of the contract being typechecked
+  - funs:       its functions
+  - contracts:  the other contracts (to typecheck calls to their functions)
+  For historical reasons, its type is called all_var_decls.
 *)
 
-type all_var_decls = (var_decl list) * (local_var_decl list)
+type all_var_decls = {
+  svars : var_decl list;
+  lvars : local_var_decl list;
+  cname : ide;
+  funs : fun_decl list;
+  contracts : contract list;
+}
 
-let get_state_var_decls (avdl : all_var_decls) : var_decl list = fst avdl 
-let get_local_var_decls (avdl : all_var_decls) : local_var_decl list = snd avdl 
-
-(* merges a list of state variable decls and a list of local variable decls *)
-let merge_var_decls (vdl : var_decl list) (lvdl : local_var_decl list) : all_var_decls = vdl , lvdl  
+let get_state_var_decls (avdl : all_var_decls) : var_decl list = avdl.svars
+let get_local_var_decls (avdl : all_var_decls) : local_var_decl list = avdl.lvars
 
 (* adds a list of local variables to all_var_decls *)
-let push_local_decls ((vdl: var_decl list),(old_lvdl : local_var_decl list)) new_lvdl = 
-  (vdl , new_lvdl @ old_lvdl)  
+let push_local_decls (avdl : all_var_decls) new_lvdl = 
+  { avdl with lvars = new_lvdl @ avdl.lvars }
+
+(* the functions of contract c, if it is known *)
+let funs_of_contract (avdl : all_var_decls) (c : ide) : fun_decl list option =
+  if c = avdl.cname then Some avdl.funs
+  else List.find_map (fun (Contract(c',_,_,fdl)) -> if c' = c then Some fdl else None) avdl.contracts
+
+(* the function g of contract c that can be called externally (receive and fallback cannot be called by name) *)
+let find_fun (fdl : fun_decl list) (g : ide) : fun_decl option =
+  List.find_opt (function Proc(h,_,_,_,_,_) -> h = g && h <> "receive" && h <> "fallback" | Constr _ -> false) fdl
+
+(* a contract can receive ETH if it has a receive() or a payable fallback() *)
+let can_receive_eth (fdl : fun_decl list) : bool =
+  List.exists (function 
+    | Proc("receive",_,_,_,_,_) -> true 
+    | Proc("fallback",_,_,_,Payable,_) -> true 
+    | _ -> false) fdl
 
 let lookup_type (x : ide) (avdl : all_var_decls) : exprtype option =
   if x="msg.sender" then Some (AddrET false)
@@ -206,7 +232,8 @@ let subtype t0 t1 = match t1 with
   | IntConstET _ -> (match t0 with IntConstET _ -> true | _ -> false)
   | UintET -> (match t0 with IntConstET n when n>=0 -> true | UintET -> true | _ -> false)
   | IntET -> (match t0 with IntConstET _ | IntET -> true | _ -> false) (* uint is not convertible to int *)
-  | AddrET _ -> (match t0 with AddrET _ -> true | _ -> false)
+  (* address payable is implicitly convertible to address, but not vice versa *)
+  | AddrET b1 -> (match t0 with AddrET b0 -> b0 || not b1 | _ -> false)
   | _ -> t0 = t1
 
 (* Literals have arbitrary precision: arithmetic between literal types is
@@ -243,7 +270,8 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | BlockNum -> Ok(UintET)
 
-  | This -> Ok(AddrET false) (* TODO: check coherence with Solidity *)
+  (* as in Solidity, this has the type of the current contract *)
+  | This -> Ok(ContractET vdl.cname)
 
   | Var x -> (match lookup_type x vdl with
     | Some t -> Ok(t)
@@ -268,124 +296,141 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
 
   | And(e1,e2) -> 
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(BoolConstET false),Ok(t2) when subtype t2 BoolET -> Ok(BoolConstET false)
      | Ok(t1),Ok(BoolConstET false) when subtype t1 BoolET -> Ok(BoolConstET false)
      | Ok(t1),Ok(t2) when subtype t1 BoolET && subtype t2 BoolET -> Ok(BoolET)
      | Ok(t1),_ when not (subtype t1 BoolET) -> Error [TypeError (f,e1,t1,BoolET)]
-     | _,Ok(t) -> Error [TypeError (f,e2,t,BoolET)]
-     | err1,err2 -> err1 >>+ err2)
+     | _,Ok(t) -> Error [TypeError (f,e2,t,BoolET)])
 
   | Or(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(BoolConstET true),Ok(t2) when subtype t2 BoolET -> Ok(BoolConstET true)
      | Ok(t1),Ok(BoolConstET true) when subtype t1 BoolET -> Ok(BoolConstET true)
      | Ok(t1),Ok(t2) when subtype t1 BoolET && subtype t2 BoolET -> Ok(BoolET)
      | Ok(t1),_ when not (subtype t1 BoolET) -> Error [TypeError (f,e1,t1,BoolET)]
-     | _,Ok(t2) -> Error [TypeError (f,e2,t2,BoolET)]
-     | err1,err2 -> err1 >>+ err2)
+     | _,Ok(t2) -> Error [TypeError (f,e2,t2,BoolET)])
 
   | Add(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
         Ok(exprtype_of_q (Q.add (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)])
 
   | Sub(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
         Ok(exprtype_of_q (Q.sub (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)])
 
   | Mul(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
         Ok(exprtype_of_q (Q.mul (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)])
 
   | Div(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
-     | Ok(_),Ok(t2) when const_q t2 = Some Q.zero -> Error [DivisionByZero (f,Div(e1,e2))]
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
+     (* as in Solidity, division by zero is a static error only between literals *)
+     | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 = Some Q.zero -> Error [DivisionByZero (f,Div(e1,e2))]
      | Ok(t1),Ok(t2) when const_q t1 <> None && const_q t2 <> None ->
         Ok(exprtype_of_q (Q.div (Option.get (const_q t1)) (Option.get (const_q t2))))
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(UintET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(IntET)
      | Ok(t1),_ when not (subtype t1 IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | _,Ok(t2) -> Error [TypeError (f,e2,t2,IntET)])
 
   | Eq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_cmp (=) t1 t2 <> None -> Ok(Option.get (const_cmp (=) t1 t2))
      | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when t1=t2-> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
-     | Ok(t1),Ok(t2) when subtype t1 t2 && subtype t2 t1 -> Ok(BoolET) (* AddrET _ *)
-     | Ok(t1),Ok(t2) -> Error [TypeError (f,e2,t2,t1)]
-     | err1,err2 -> err1 >>+ err2)
+     | Ok(t1),Ok(t2) when subtype t1 t2 || subtype t2 t1 -> Ok(BoolET) (* e.g., address vs address payable, bool vs true *)
+     | Ok(t1),Ok(t2) -> Error [TypeError (f,e2,t2,t1)])
 
   | Neq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_cmp (<>) t1 t2 <> None -> Ok(Option.get (const_cmp (<>) t1 t2))
      | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
      | Ok(t1),Ok(t2) when t1=t2-> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
-     | Ok(t1),Ok(t2) when subtype t1 t2 && subtype t2 t1 -> Ok(BoolET) (* AddrET _ *)
-     | Ok(t1),Ok(t2) -> Error [TypeError (f,e2,t2,t1)]
-     | err1,err2 -> err1 >>+ err2)
+     | Ok(t1),Ok(t2) when subtype t1 t2 || subtype t2 t1 -> Ok(BoolET) (* e.g., address vs address payable, bool vs true *)
+     | Ok(t1),Ok(t2) -> Error [TypeError (f,e2,t2,t1)])
 
   | Leq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_cmp (<=) t1 t2 <> None -> Ok(Option.get (const_cmp (<=) t1 t2))
      | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
+     | Ok(EnumET x),Ok(EnumET y) when x = y -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)])
 
   | Lt(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_cmp (<) t1 t2 <> None -> Ok(Option.get (const_cmp (<) t1 t2))
      | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
+     | Ok(EnumET x),Ok(EnumET y) when x = y -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)])
     
   | Geq(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_cmp (>=) t1 t2 <> None -> Ok(Option.get (const_cmp (>=) t1 t2))
      | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
+     | Ok(EnumET x),Ok(EnumET y) when x = y -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)])
 
   | Gt(e1,e2) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2) with
+     (* errors in the operands are reported first *)
+     | (Error _ as r1), r2 | r1, (Error _ as r2) -> r1 >>+ r2
      | Ok(t1),Ok(t2) when const_cmp (>) t1 t2 <> None -> Ok(Option.get (const_cmp (>) t1 t2))
      | Ok(t1),Ok(t2) when is_rat t1 || is_rat t2 -> Error [TypeError (f,e2,t2,t1)]
+     | Ok(EnumET x),Ok(EnumET y) when x = y -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 UintET && subtype t2 UintET -> Ok(BoolET)
      | Ok(t1),Ok(t2) when subtype t1 IntET && subtype t2 IntET -> Ok(BoolET)
      | Ok(t1),Ok(IntET) -> Error [TypeError (f,e1,t1,IntET)]
-     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)]
-     | err1,err2 -> err1 >>+ err2)
+     | (_,Ok(t2)) -> Error [TypeError (f,e2,t2,IntET)])
 
   | IfE(e1,e2,e3) ->
     (match (typecheck_expr f edl vdl e1,typecheck_expr f edl vdl e2, typecheck_expr f edl vdl e3) with
@@ -398,26 +443,31 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
      | err1,err2,err3 -> err1 >>+ err2 >>+ err3)
 
   | IntCast(e) -> (match typecheck_expr f edl vdl e with
-      | Ok(IntConstET _) | Ok(IntET) | Ok(UintET) -> Ok(IntET)
+      | Ok(IntConstET _) | Ok(IntET) | Ok(UintET) | Ok(EnumET _) -> Ok(IntET)
       | Ok(t) -> Error [TypeError (f,e,t,IntET)]
       | err -> err)
 
   | UintCast(e) -> (match typecheck_expr f edl vdl e with
       | Ok(IntConstET n) when n>=0 -> Ok(IntConstET n) 
-      | Ok(IntET) | Ok(UintET) -> Ok(UintET)
+      | Ok(IntET) | Ok(UintET) | Ok(EnumET _) -> Ok(UintET)
       | Ok(t) -> Error [TypeError (f,e,t,IntET)]
       | err -> err)
 
   | AddrCast(e) -> (match typecheck_expr f edl vdl e with
       | Ok(AddrET(b))     -> Ok(AddrET b)
+      | Ok(ContractET _)  -> Ok(AddrET false)
+      (* as in Solidity, only literals (not int/uint values) can be converted to address *)
       | Ok(IntConstET _)  -> Ok(AddrET false) 
-      | Ok(UintET)        -> Ok(AddrET false)
-      | Ok(IntET)         -> Ok(AddrET false)
       | Ok(t)             -> Error [TypeError (f,e,t,IntET)] 
       | err               -> err)
 
   | PayableCast(e) -> (match typecheck_expr f edl vdl e with
       | Ok(AddrET _)      -> Ok(AddrET true)
+      (* as in Solidity, payable(c) requires that the contract c can receive ETH *)
+      | Ok(ContractET c)  -> (match funs_of_contract vdl c with
+          | Some fdl when can_receive_eth fdl -> Ok(AddrET true)
+          | Some _ -> Error [CallError (f, "payable(" ^ string_of_expr e ^ "): contract " ^ c ^ " cannot receive ETH (it has no receive() or payable fallback())")]
+          | None -> Error [CallError (f, "contract " ^ c ^ " is not declared")])
       | Ok(IntConstET 0)  -> Ok(AddrET false)
       | Ok(t)             -> Error [TypeError (f,e,t,IntET)]
       | err               -> err)
@@ -430,20 +480,34 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
         | None -> Error [EnumNameNotFound (f,enum_name)]
         | Some ol -> (match find_index (fun o -> o=option_name) ol with
           None -> Error [EnumOptionNotFound(f,enum_name,option_name)]
-          | Some i -> Ok(IntConstET i)))
+          | Some _ -> Ok(EnumET enum_name)))
 
   | EnumCast(x,e) -> (match typecheck_expr f edl vdl e with
+      (* as in Solidity, a constant must denote one of the options *)
+      | Ok(IntConstET n) when (match List.find_opt (fun (Enum(y,_)) -> y = x) edl with
+          | Some (Enum(_,ol)) -> n < 0 || n >= List.length ol
+          | None -> false) -> Error [TypeError (f,e,IntConstET n,EnumET x)]
       | Ok(IntConstET _) | Ok(UintET) | Ok(IntET) -> Ok(EnumET x)
+      | Ok(EnumET y) when x = y -> Ok(EnumET x)
       | Ok(t) -> Error [TypeError (f,e,t,IntET)]
       | err -> err)
 
+  (* as in Solidity, a non-payable address cannot be converted to a contract that can receive ETH *)
   | ContractCast(x,e) -> (match typecheck_expr f edl vdl e with
+      | Ok(AddrET false) when (match funs_of_contract vdl x with Some fdl -> can_receive_eth fdl | None -> false) ->
+          Error [CallError (f, "conversion from non-payable address to contract " ^ x ^ ", which can receive ETH: use " ^ x ^ "(payable(" ^ string_of_expr e ^ "))")]
       | Ok(AddrET _) -> Ok(ContractET x)
+      | Ok(ContractET y) when x = y -> Ok(ContractET x)
       | Ok(t) -> Error [TypeError (f,e,t,AddrET(false))]
       | err -> err)
 
   | UnknownCast(_) -> assert(false) (* should not happen after preprocessing *)
-  | FunCall(_) -> failwith ("TODO: FunCall")
+  (* a call in an expression must return exactly one value *)
+  | FunCall(_,g,_,_) as e -> (match typecheck_call f edl vdl e with
+      | Ok [t] -> Ok(exprtype_of_decltype t)
+      | Ok [] -> Error [CallError (f, "function " ^ g ^ " does not return a value, so it cannot be used in an expression")]
+      | Ok tl -> Error [CallError (f, "function " ^ g ^ " returns " ^ string_of_int (List.length tl) ^ " values: use a destructuring assignment (x1, ..., xn) = " ^ string_of_expr e)]
+      | Error log -> Error log)
 
   | ExecFunCall(_) -> assert(false) (* this should not happen at static time *)
 
@@ -451,6 +515,50 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
   | LowCall(_) -> Error [LowCallError (f, "the result of a low-level call must be assigned as (bool b, ) = ... or (b, ) = ...")]
 
   | ExecLowCall(_) -> assert(false) (* this should not happen at static time *)
+  | TupleVal(_) -> assert(false) (* this should not happen at static time *)
+
+(* resolve_call f edl avdl e_to g: the function g of the contract e_to (in function f).
+   As in Solidity:
+   - e_to must have a contract type (this has the type of the current contract);
+   - the contract must be declared, and g must be one of its public or external functions *)
+and resolve_call (f : ide) (edl : enum_decl list) (vdl : all_var_decls) (e_to : expr) (g : ide) =
+  match typecheck_expr f edl vdl e_to with
+  | Error log -> Error log
+  | Ok(ContractET c) -> (match funs_of_contract vdl c with
+    | None -> Error [CallError (f, "contract " ^ c ^ " is not declared")]
+    | Some fdl -> (match find_fun fdl g with
+      | None -> Error [CallError (f, "function " ^ g ^ " is not declared in contract " ^ c)]
+      | Some (Proc(_,_,_,(Private|Internal),_,_)) ->
+          Error [CallError (f, "function " ^ g ^ " of contract " ^ c ^ " is not public or external, so it cannot be called as " ^ string_of_expr e_to ^ "." ^ g)]
+      | Some fd -> Ok fd))
+  | Ok(t) -> Error [CallError (f, "function " ^ g ^ " cannot be called on " ^ string_of_expr e_to ^ ", which has type " ^ string_of_exprtype t ^ " (convert it to a contract type)")]
+
+(* typecheck_call f edl avdl e: typechecks the call e = e_to.g{value: e_value}(e_args) in function f,
+   and gives the return types of g. As in Solidity:
+   - the number and the types of the arguments must match those of the parameters;
+   - ETH can only be sent to payable functions *)
+and typecheck_call (f : ide) (edl : enum_decl list) (vdl : all_var_decls) (e : expr) =
+  match e with
+  | FunCall(e_to,g,e_value,e_args) -> (match resolve_call f edl vdl e_to g with
+    | Error log -> Error log
+    | Ok (Constr _) -> assert(false) (* find_fun only returns functions *)
+    | Ok (Proc(_,al,_,_,m,ret)) ->
+      (if List.length al <> List.length e_args then
+         Error [CallError (f, "function " ^ g ^ " expects " ^ string_of_int (List.length al) ^ " arguments, but " ^ string_of_int (List.length e_args) ^ " are given")]
+       else List.fold_left2 (fun acc (vd : local_var_decl) ea -> acc >> (match vd.ty, typecheck_expr f edl vdl ea with
+         | VarT t, Ok(te) when subtype te (exprtype_of_decltype t) -> Ok ()
+         | VarT t, Ok(te) -> Error [TypeError (f,ea,te,exprtype_of_decltype t)]
+         | MapT _, _ -> Error [CallError (f, "mappings cannot be passed as arguments")]
+         | _, res -> typeckeck_result_from_expr_result res)) (Ok ()) al e_args)
+      >>
+      (match typecheck_expr f edl vdl e_value with
+        | Ok(t) when not (subtype t UintET) -> Error [TypeError (f,e_value,t,UintET)]
+        | Ok(_) when e_value <> IntConst 0 && m <> Payable ->
+            Error [CallError (f, "function " ^ g ^ " is not payable, so it cannot receive ETH")]
+        | Ok(_) -> Ok ()
+        | res -> typeckeck_result_from_expr_result res)
+      |> (function Ok () -> Ok ret | Error log -> Error log))
+  | _ -> assert(false)
 
 (* check_assignable f x avdl: checks that the variable x can be assigned in function f.
    As in Solidity:
@@ -514,7 +622,27 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
           | Ok _ -> Ok ()
           | res -> typeckeck_result_from_expr_result res)) (Ok ()) e_args
 
-    | Decons(_) -> failwith "TODO: multiple return values"
+    (* (x1, ..., xn) = e.g(args), where g returns n values *)
+    | Decons(xl, (FunCall(_,g,_,_) as e)) ->
+        let xs = List.filter_map (fun x -> x) xl in
+        (match List.find_opt (fun x -> List.length (List.filter ((=) x) xs) > 1) xs with
+          | Some x -> Error [DeconsError (f, "variable " ^ x ^ " is assigned multiple times in " ^ string_of_cmd (Decons(xl,e)))]
+          | None -> Ok ())
+        >>
+        List.fold_left (fun acc x -> acc >> check_assignable f x vdl) (Ok ()) xs
+        >>
+        (match typecheck_call f edl vdl e with
+            | Ok ret' when List.length ret' <> List.length xl ->
+                Error [DeconsError (f, "function " ^ g ^ " returns " ^ string_of_int (List.length ret') ^ " values, but " ^ string_of_int (List.length xl) ^ " are expected")]
+            | Ok ret' -> List.fold_left2 (fun acc x t -> acc >> (match x with
+                | None -> Ok ()
+                | Some x -> (match typecheck_expr f edl vdl (Var x) with
+                  | Ok(tx) when subtype (exprtype_of_decltype t) tx -> Ok ()
+                  | Ok(tx) -> Error [TypeError (f,e,exprtype_of_decltype t,tx)]
+                  | res -> typeckeck_result_from_expr_result res))) (Ok ()) xl ret'
+            | Error log -> Error log)
+
+    | Decons(xl,e) -> Error [DeconsError (f, "the right-hand side of " ^ string_of_cmd (Decons(xl,e)) ^ " must be a function call")]
 
     | MapW(x,ek,ev) ->  
         (match typecheck_expr f edl vdl (Var x),
@@ -553,7 +681,7 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
           | res -> typeckeck_result_from_expr_result res)
 
     | Req(e) -> (match typecheck_expr f edl vdl e with
-          | Ok(BoolET) -> Ok() 
+          | Ok(BoolET) | Ok(BoolConstET _) -> Ok() 
           | Ok(te) -> Error [TypeError (f,e,te,BoolET)]
           | res -> typeckeck_result_from_expr_result res)
 
@@ -567,10 +695,20 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
 
     | Decl(_) -> assert(false) (* should not happen after blockify *)
 
-    | ProcCall(_) -> Ok() (* TODO: ProcCall *)
+    (* a call as a statement: the returned values (if any) are discarded *)
+    | ProcCall(e_to,g,e_value,e_args) ->
+        typecheck_call f edl vdl (FunCall(e_to,g,e_value,e_args)) |> (function Ok _ -> Ok () | Error log -> Error log)
 
     | ExecProcCall(_) -> assert(false) (* should not happen at static time *)
 
+    (* return e.g(args), where g returns zero or multiple values *)
+    | Return([FunCall(_) as e]) when (match typecheck_call f edl vdl e with Ok ret' -> List.length ret' <> 1 | _ -> false) ->
+        (match typecheck_call f edl vdl e with
+          | Ok ret' when List.length ret' <> List.length ret -> Error [ReturnArityError (f, List.length ret', List.length ret)]
+          | Ok ret' -> List.fold_left2 (fun acc t' t ->
+              if subtype (exprtype_of_decltype t') (exprtype_of_decltype t) then acc
+              else acc >> Error [TypeError (f,e,exprtype_of_decltype t',exprtype_of_decltype t)]) (Ok ()) ret' ret
+          | Error log -> Error log)
     | Return(el) when List.length el <> List.length ret -> Error [ReturnArityError (f, List.length el, List.length ret)]
     | Return(el) -> List.fold_left2 (fun acc e t ->
         let te = exprtype_of_decltype t in
@@ -580,7 +718,13 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
           | res -> typeckeck_result_from_expr_result res))
         (Ok ()) el ret
 
-let rec mutability_of_expr e (vdl : local_var_decl list) (fdl : fun_decl list) = match e with
+let is_local (x : ide) (env : all_var_decls) = 
+  List.exists (fun (vd : local_var_decl) -> vd.name = x) env.lvars
+
+let rec mutability_of_expr e (env : all_var_decls) = 
+  let m e = mutability_of_expr e env in
+  let join_all = List.fold_left (fun acc e -> join_mutability acc (m e)) in
+  match e with
   | BoolConst _ 
   | IntConst _
   | IntVal _ 
@@ -590,11 +734,11 @@ let rec mutability_of_expr e (vdl : local_var_decl list) (fdl : fun_decl list) =
   | This -> View
   | Var x -> 
     if x="msg.value" then Payable 
-    else if List.mem x (List.map (fun (vd : local_var_decl) -> vd.name) vdl) then Pure 
+    else if is_local x env then Pure 
     else View
-  | MapR(e1,e2) -> join_mutability View (join_mutability (mutability_of_expr e1 vdl fdl) (mutability_of_expr e2 vdl fdl))
-  | BalanceOf(e) -> join_mutability (mutability_of_expr e vdl fdl) View
-  | Not(e) -> mutability_of_expr e vdl fdl
+  | MapR(e1,e2) -> join_mutability View (join_mutability (m e1) (m e2))
+  | BalanceOf(e) -> join_mutability (m e) View
+  | Not(e) -> m e
   | And(e1,e2) 
   | Or(e1,e2)
   | Add(e1,e2)
@@ -606,81 +750,66 @@ let rec mutability_of_expr e (vdl : local_var_decl list) (fdl : fun_decl list) =
   | Leq(e1,e2)
   | Lt(e1,e2)   
   | Geq(e1,e2)
-  | Gt(e1,e2) -> join_mutability (mutability_of_expr e1 vdl fdl) (mutability_of_expr e2 vdl fdl)
-  | IfE(e1,e2,e3) -> join_mutability 
-                      (mutability_of_expr e1 vdl fdl) 
-                      (join_mutability (mutability_of_expr e2 vdl fdl) (mutability_of_expr e3 vdl fdl))
+  | Gt(e1,e2) -> join_mutability (m e1) (m e2)
+  | IfE(e1,e2,e3) -> join_mutability (m e1) (join_mutability (m e2) (m e3))
   | IntCast(e)
   | UintCast(e) 
   | AddrCast(e) 
-  | PayableCast(e) -> mutability_of_expr e vdl fdl
+  | PayableCast(e) -> m e
   | EnumOpt(_,_) -> Pure 
   | EnumCast(_,e)
-  | ContractCast(_,e) -> mutability_of_expr e vdl fdl
+  | ContractCast(_,e) -> m e
   | UnknownCast(_) -> assert(false) (* should not happen after preprocessing *)
-  | FunCall(e_to,f,e_value,e_args) ->
-      join_mutability
-        (Option.get (mutability_of_fun f fdl)) 
-        (List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) Pure 
-        ([e_to; e_value] @ e_args))
-        
+  | FunCall(e_to,g,e_value,e_args) -> join_all (mutability_of_call env e_to g e_value) ([e_to; e_value] @ e_args)
   | ExecFunCall(_) -> assert(false) (* this should not happen at static time *)
-
   (* a low-level call may modify the state *)
-  | LowCall(e_to,e_value,_,e_args) ->
-      List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) NonPayable 
-        ([e_to; e_value] @ e_args)
-
+  | LowCall(e_to,e_value,_,e_args) -> join_all NonPayable ([e_to; e_value] @ e_args)
   | ExecLowCall(_) -> assert(false) (* this should not happen at static time *)
+  | TupleVal(_) -> assert(false) (* this should not happen at static time *)
 
-and mutability_of_cmd c (vdl : local_var_decl list) (fdl : fun_decl list) = match c with
+(* the mutability of a call e_to.g{value: e_value}(...) is that of g, except that:
+   - calling a payable function does not make the caller payable;
+   - sending ETH modifies the state.
+   If g cannot be resolved (this is a typechecking error), it is assumed to modify the state *)
+and mutability_of_call env e_to g e_value =
+  let mg = match typecheck_expr "" [] env e_to with
+    | Ok(ContractET c) -> (match Option.bind (funs_of_contract env c) (fun fdl -> find_fun fdl g) with
+      | Some (Proc(_,_,_,_,Payable,_)) -> NonPayable
+      | Some (Proc(_,_,_,_,mg,_)) -> mg
+      | _ -> NonPayable)
+    | _ -> NonPayable in
+  if e_value <> IntConst 0 then join_mutability mg NonPayable else mg
+
+and mutability_of_cmd c (env : all_var_decls) = 
+  let me e = mutability_of_expr e env and mc c = mutability_of_cmd c env in
+  let join_all = List.fold_left (fun acc e -> join_mutability acc (me e)) in
+  match c with
   | Skip | Placeholder -> Pure
-  | Assign(x,e) -> 
-    let m = 
-      if List.mem x (List.map (fun (vd : local_var_decl) -> vd.name) vdl) then Pure 
-      else NonPayable 
-    in join_mutability m (mutability_of_expr e vdl fdl) 
+  | Assign(x,e) -> join_mutability (if is_local x env then Pure else NonPayable) (me e) 
   | Decons(xl,e) ->
     let m = List.fold_left (fun acc x -> match x with
-      | Some x when not (List.mem x (List.map (fun (vd : local_var_decl) -> vd.name) vdl)) -> NonPayable
+      | Some x when not (is_local x env) -> NonPayable
       | _ -> acc) Pure xl
-    in join_mutability m (mutability_of_expr e vdl fdl)
-  | MapW(_,ek,ev) -> join_mutability NonPayable (join_mutability (mutability_of_expr ek vdl fdl) (mutability_of_expr ev vdl fdl)) 
-  | Seq(c1,c2) -> join_mutability (mutability_of_cmd c1 vdl fdl) (mutability_of_cmd c2 vdl fdl)
-  | If(e,c1,c2) -> join_mutability 
-                    (mutability_of_expr e vdl fdl) 
-                    (join_mutability (mutability_of_cmd c1 vdl fdl) (mutability_of_cmd c2 vdl fdl))
-  | Send(e1,e2) ->
-      join_mutability NonPayable 
-        (join_mutability (mutability_of_expr e1 vdl fdl) (mutability_of_expr e2 vdl fdl)) 
-  | Req(e) -> mutability_of_expr e vdl fdl
-  | Block(lvdl,c) -> mutability_of_cmd c (lvdl @ vdl) fdl
+    in join_mutability m (me e)
+  | MapW(_,ek,ev) -> join_mutability NonPayable (join_mutability (me ek) (me ev)) 
+  | Seq(c1,c2) -> join_mutability (mc c1) (mc c2)
+  | If(e,c1,c2) -> join_mutability (me e) (join_mutability (mc c1) (mc c2))
+  | Send(e1,e2) -> join_mutability NonPayable (join_mutability (me e1) (me e2)) 
+  | Req(e) -> me e
+  | Block(lvdl,c) -> mutability_of_cmd c (push_local_decls env lvdl)
   | ExecBlock(_) -> assert(false) (* should not happen at static time *)
   | Decl(_) -> assert(false) (* should not happen after blockify *)
-  | ProcCall(e_to,f,e_value,e_args) -> (match mutability_of_fun f fdl with
-      | None -> assert (false) (* should not happen: undeclared functions already checked *)
-      | Some m -> join_mutability
-        m 
-        (List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) Pure 
-        ([e_to; e_value] @ e_args)))
+  | ProcCall(e_to,g,e_value,e_args) -> join_all (mutability_of_call env e_to g e_value) ([e_to; e_value] @ e_args)
   | ExecProcCall(_) -> assert(false) (* should not happen at static time *)
-  | Return(el) -> List.fold_left (fun acc e -> join_mutability acc (mutability_of_expr e vdl fdl)) Pure el
+  | Return(el) -> join_all Pure el
 
-and mutability_of_fun (f : ide) (fdl : fun_decl list) : fun_mutability_t option =
-  List.fold_left
-    (fun acc fd -> match fd with
-      | Constr(_,_,m) when f = "constructor" -> Some m
-      | Proc(name,_,_,_, m,_) when f = name -> Some m
-      | _ -> acc)
-  None fdl
-
-let typecheck_constructor_mutability m c (vdl : local_var_decl list) (fdl : fun_decl list)=
-  let m_actual = join_mutability NonPayable (mutability_of_cmd c vdl fdl) in
+let typecheck_constructor_mutability m c (env : all_var_decls) =
+  let m_actual = join_mutability NonPayable (mutability_of_cmd c env) in
   if leq_mutability m_actual m then Ok() 
   else Error [FunMutabilityError ("constructor",m,m_actual)]
 
-let typecheck_fun_mutability f m c (vdl : local_var_decl list) (fdl : fun_decl list) =
-  let m_actual = mutability_of_cmd c vdl fdl in
+let typecheck_fun_mutability f m c (env : all_var_decls) =
+  let m_actual = mutability_of_cmd c env in
   if leq_mutability m_actual m then Ok() 
   else Error [FunMutabilityError (f,m,m_actual)]
 
@@ -709,15 +838,16 @@ let typecheck_fallback = function
       (if ret <> [] then Error [FallbackError "fallback function cannot return values"] else Ok ())
   | _ -> Ok ()
 
-let typecheck_fun (edl : enum_decl list) (vdl : var_decl list) (fdl : fun_decl list) = function
+(* env: the environment of the contract (without local variables) *)
+let typecheck_fun (edl : enum_decl list) (env : all_var_decls) = function
   | Constr (al,c,m) ->
       no_dup_local_var_decls "constructor" al
       >>
       typecheck_local_decls "constructor" al
       >> 
-      typecheck_cmd "constructor" edl (merge_var_decls vdl al) c
+      typecheck_cmd "constructor" edl (push_local_decls env al) c
       >>
-      typecheck_constructor_mutability m c al fdl
+      typecheck_constructor_mutability m c (push_local_decls env al)
   | Proc (f,al,c,_,m,ret) as fd ->
       typecheck_receive fd
       >>
@@ -727,9 +857,9 @@ let typecheck_fun (edl : enum_decl list) (vdl : var_decl list) (fdl : fun_decl l
       >> 
       typecheck_local_decls f al
       >>
-      typecheck_cmd ~ret f edl (merge_var_decls vdl al) c
+      typecheck_cmd ~ret f edl (push_local_decls env al) c
       >>
-      typecheck_fun_mutability f m c al fdl    
+      typecheck_fun_mutability f m c (push_local_decls env al)    
 
 (* dup_first: finds the first duplicate in a list *)
 let rec dup_first (l : 'a list) : 'a option = match l with 
@@ -761,10 +891,26 @@ let typecheck_state_var_decls (vdl : var_decl list) : typecheck_result =
     | { ty = MapT _; mutability = Constant; _ } -> Error [StateVarDeclError (vd.name, "mappings cannot be constant")]
     | { ty = MapT _; mutability = Immutable; _ } -> Error [StateVarDeclError (vd.name, "mappings cannot be immutable")]
     | { mutability = Constant; init_value = None; _ } -> Error [StateVarDeclError (vd.name, "constant variables must be initialized")]
+    (* the initializer must have the declared type *)
+    | { ty = MapT _; init_value = Some _; _ } -> Error [StateVarDeclError (vd.name, "mappings cannot be initialized")]
+    | { ty = VarT t; init_value = Some v; _ } ->
+        let tv = match v with
+          | Int n | Uint n -> IntConstET n
+          | Bool b -> BoolConstET b
+          | Addr _ -> AddrET false
+          | Map _ -> assert(false) in
+        let t' = exprtype_of_decltype t in
+        if subtype tv t' then Ok () 
+        else Error [StateVarDeclError (vd.name, "initializer of type " ^ string_of_exprtype tv ^ " is not convertible to " ^ string_of_exprtype t')]
     | _ -> Ok ()))
   (Ok ()) vdl
 
-let typecheck_contract (Contract(_,edl,vdl,fdl)) : typecheck_result =
+(* others: the other contracts (e.g., those in the same file), which are used
+   to typecheck the calls to their functions. A call to a function of a contract
+   that is neither the current one nor in others is a typechecking error *)
+let typecheck_contract ?(others : contract list = []) (Contract(c,edl,vdl,fdl)) : typecheck_result =
+  let env = { svars = vdl; lvars = []; cname = c; funs = fdl; 
+              contracts = List.filter (fun (Contract(c',_,_,_)) -> c' <> c) others } in
   (* no multiply declared enums *)
   typecheck_enums edl 
   >>
@@ -777,7 +923,7 @@ let typecheck_contract (Contract(_,edl,vdl,fdl)) : typecheck_result =
   (* no multiply declared functions *)
   no_dup_fun_decls fdl
   >>
-  List.fold_left (fun acc fd -> acc >> typecheck_fun edl vdl fdl fd) (Ok ()) fdl  
+  List.fold_left (fun acc fd -> acc >> typecheck_fun edl env fd) (Ok ()) fdl  
 
 
 let string_of_typecheck_result = function

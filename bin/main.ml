@@ -31,13 +31,11 @@ match Array.length(Sys.argv) with
              |> string_of_typecheck_result |> print_endline 
     | _ -> print_newline())
 | 3 when Sys.argv.(1)="typecheck" -> (
-    contract_names_in_file Sys.argv.(2)
-    |>
-    List.map (fun cn -> read_contract_in_file cn Sys.argv.(2))
-    |> 
-    List.iter (fun s -> 
-      s |> parse_contract |> preprocess_contract |> typecheck_contract 
-        |> string_of_typecheck_result |> print_endline)
+    (* the other contracts in the file are used to typecheck calls to their functions *)
+    let cl = contract_names_in_file Sys.argv.(2)
+      |> List.map (fun cn -> read_contract_in_file cn Sys.argv.(2) |> parse_contract |> preprocess_contract) in
+    List.iter (fun c -> 
+      c |> typecheck_contract ~others:cl |> string_of_typecheck_result |> print_endline) cl
     ) 
 (* unittest *)
 | 3 when Sys.argv.(1)="unittest" ->

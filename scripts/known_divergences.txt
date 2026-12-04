@@ -8,5 +8,12 @@
 # semantics allows receive() to run out of gas at any point, but the
 # interpreter never takes this choice, while the EVM does when the cost
 # exceeds the 2300 gas stipend.
-contracts/regression/Transfer.t.sol:TransferTest::test_two_reads      # two cold storage reads exceed 2300 gas
-contracts/regression/Transfer.t.sol:TransferTest::test_cold_balance   # storage read + cold BALANCE exceed 2300 gas
+regression/Transfer.t.sol:TransferTest::test_two_reads      # two cold storage reads exceed 2300 gas
+regression/Transfer.t.sol:TransferTest::test_cold_balance   # storage read + cold BALANCE exceed 2300 gas
+
+# tinysol integers are OCaml native integers (63 bits): tinysol reverts when the
+# result of an operation (or a conversion) is not representable in 63 bits, while
+# Solidity only reverts beyond 256 bits. When tinysol does not revert, the result
+# coincides with that of Solidity.
+regression/Arithmetic.t.sol:ArithmeticTest::test_overflow_63_bits   # 2^63 - 2 does not fit in 63 bits
+regression/Arithmetic.t.sol:ArithmeticTest::test_uint_of_negative   # uint(-1) = 2^256 - 1

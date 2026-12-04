@@ -68,6 +68,19 @@ let default_var_value = function
 | EnumBT _    -> Uint 0
 | ContractBT _-> Addr "0x0"
 
+(* checked arithmetic. Solidity (>= 0.8) reverts when the result of an operation
+   does not fit in its type (e.g., uint256). Since tinysol integers are OCaml native
+   integers (63 bits), tinysol reverts when the result does not fit in 63 bits: this
+   is more restrictive than Solidity, but when tinysol does not revert, the result
+   coincides with that of Solidity. *)
+let overflow () = failwith "arithmetic overflow (tinysol integers have 63 bits)"
+let add a b = let r = a + b in if (a >= 0) = (b >= 0) && (r >= 0) <> (a >= 0) then overflow () else r
+let sub a b = let r = a - b in if (a >= 0) <> (b >= 0) && (r >= 0) <> (a >= 0) then overflow () else r
+let mul a b = 
+  if a = 0 || b = 0 then 0 
+  else let r = a * b in if r / b <> a || (a = -1 && b = min_int) || (b = -1 && a = min_int) then overflow () else r
+let div a b = if a = min_int && b = -1 then overflow () else a / b
+
 let rec step_expr (e,st) = match e with
   | e when is_val e -> raise NoRuleApplies
 
@@ -132,13 +145,13 @@ let rec step_expr (e,st) = match e with
     let (e1', st') = step_expr (e1, st) in (Or(e1',e2), st')
 
   | Add(e1,e2) when is_val e1 && is_val e2 -> (match e1,e2 with
-    | (IntConst n1, IntConst n2) -> (IntConst (n1+n2), st)
-    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (n1+n2), st)
-    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (n1+n2), st)
-    | (IntConst n1, IntVal n2) -> (IntVal (n1+n2), st)
-    | (IntVal n1, IntConst n2) -> (IntVal (n1+n2), st)
-    | (UintVal n1, UintVal n2) -> (UintVal (n1+n2), st)
-    | (IntVal n1, IntVal n2)   -> (IntVal (n1+n2), st)
+    | (IntConst n1, IntConst n2) -> (IntConst (add n1 n2), st)
+    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (add n1 n2), st)
+    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (add n1 n2), st)
+    | (IntConst n1, IntVal n2) -> (IntVal (add n1 n2), st)
+    | (IntVal n1, IntConst n2) -> (IntVal (add n1 n2), st)
+    | (UintVal n1, UintVal n2) -> (UintVal (add n1 n2), st)
+    | (IntVal n1, IntVal n2)   -> (IntVal (add n1 n2), st)
     | _ -> raise (TypeError "Add: type mismatch between the operands"))
   | Add(e1,e2) when is_val e1 ->
     let (e2', st') = step_expr (e2, st) in (Add(e1,e2'), st')
@@ -146,13 +159,15 @@ let rec step_expr (e,st) = match e with
     let (e1', st') = step_expr (e1, st) in (Add(e1',e2), st')
 
   | Sub(e1,e2) when is_val e1 && is_val e2 -> (match e1,e2 with
-    | (IntConst n1, IntConst n2) -> (IntConst (n1-n2), st)
-    | (IntConst n1, UintVal n2) when n1-n2>=0 -> (UintVal (n1-n2), st)
-    | (UintVal n1, IntConst n2) when n1-n2>=0 -> (UintVal (n1-n2), st)
-    | (IntConst n1, IntVal n2) -> (IntVal (n1-n2), st)
-    | (IntVal n1, IntConst n2) -> (IntVal (n1-n2), st)
-    | (UintVal n1, UintVal n2) when n1-n2>=0 -> (UintVal (n1-n2), st)
-    | (IntVal n1, IntVal n2) -> (IntVal (n1-n2), st)
+    | (IntConst n1, IntConst n2) -> (IntConst (sub n1 n2), st)
+    | (IntConst n1, UintVal n2) when n1-n2>=0 -> (UintVal (sub n1 n2), st)
+    | (UintVal n1, IntConst n2) when n1-n2>=0 -> (UintVal (sub n1 n2), st)
+    | (IntConst n1, IntVal n2) -> (IntVal (sub n1 n2), st)
+    | (IntVal n1, IntConst n2) -> (IntVal (sub n1 n2), st)
+    | (UintVal n1, UintVal n2) when n1-n2>=0 -> (UintVal (sub n1 n2), st)
+    | (IntVal n1, IntVal n2) -> (IntVal (sub n1 n2), st)
+    (* checked arithmetic: a uint cannot become negative *)
+    | (UintVal _, (UintVal _ | IntConst _)) | (IntConst _, UintVal _) -> failwith "arithmetic underflow (negative uint)"
     | _ -> raise (TypeError "Sub: type mismatch between the operands"))
   | Sub(e1,e2) when is_val e1 ->
     let (e2', st') = step_expr (e2, st) in (Sub(e1,e2'), st')
@@ -160,13 +175,13 @@ let rec step_expr (e,st) = match e with
     let (e1', st') = step_expr (e1, st) in (Sub(e1',e2), st')
 
   | Mul(e1,e2) when is_val e1 && is_val e2 -> (match e1,e2 with
-    | (IntConst n1, IntConst n2) -> (IntConst (n1*n2), st)
-    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (n1*n2), st)
-    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (n1*n2), st)
-    | (IntConst n1, IntVal n2) -> (IntVal (n1*n2), st)
-    | (IntVal n1, IntConst n2) -> (IntVal (n1*n2), st)
-    | (UintVal n1, UintVal n2) -> (UintVal (n1*n2), st)
-    | (IntVal n1, IntVal n2) -> (IntVal (n1*n2), st)
+    | (IntConst n1, IntConst n2) -> (IntConst (mul n1 n2), st)
+    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (mul n1 n2), st)
+    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (mul n1 n2), st)
+    | (IntConst n1, IntVal n2) -> (IntVal (mul n1 n2), st)
+    | (IntVal n1, IntConst n2) -> (IntVal (mul n1 n2), st)
+    | (UintVal n1, UintVal n2) -> (UintVal (mul n1 n2), st)
+    | (IntVal n1, IntVal n2) -> (IntVal (mul n1 n2), st)
     | _ -> raise (TypeError "Mul: type mismatch between the operands"))
   | Mul(e1,e2) when is_val e1 ->
     let (e2', st') = step_expr (e2, st) in (Mul(e1,e2'), st')
@@ -179,13 +194,13 @@ let rec step_expr (e,st) = match e with
   | Div(e1,e2) when is_val e1 && is_val e2 ->
     if int_of_expr e2 = 0 then failwith "Division by zero" else
     (match e1,e2 with
-    | (IntConst n1, IntConst n2) -> (IntConst (n1/n2), st)
-    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (n1/n2), st)
-    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (n1/n2), st)
-    | (IntConst n1, IntVal n2) -> (IntVal (n1/n2), st)
-    | (IntVal n1, IntConst n2) -> (IntVal (n1/n2), st)
-    | (UintVal n1, UintVal n2) -> (UintVal (n1/n2), st)
-    | (IntVal n1, IntVal n2) -> (IntVal (n1/n2), st)
+    | (IntConst n1, IntConst n2) -> (IntConst (div n1 n2), st)
+    | (IntConst n1, UintVal n2) when n1>=0 -> (UintVal (div n1 n2), st)
+    | (UintVal n1, IntConst n2) when n2>=0 -> (UintVal (div n1 n2), st)
+    | (IntConst n1, IntVal n2) -> (IntVal (div n1 n2), st)
+    | (IntVal n1, IntConst n2) -> (IntVal (div n1 n2), st)
+    | (UintVal n1, UintVal n2) -> (UintVal (div n1 n2), st)
+    | (IntVal n1, IntVal n2) -> (IntVal (div n1 n2), st)
     | _ -> raise (TypeError "Div: type mismatch between the operands"))
   | Div(e1,e2) when is_val e1 ->
     let (e2', st') = step_expr (e2, st) in (Div(e1,e2'), st')
@@ -297,6 +312,8 @@ let rec step_expr (e,st) = match e with
     | IntConst n when n>=0 -> (IntConst n, st)
     | IntVal n when n>=0   -> (UintVal n, st)
     | UintVal n            -> (UintVal n, st)
+    (* Solidity converts a negative int n to the uint 2^256 + n, which tinysol cannot represent *)
+    | IntConst _ | IntVal _ -> failwith "conversion of a negative int to uint (not representable in tinysol)"
     | _ -> raise (TypeError "Cast of a non-uint expression"))
   | UintCast(e) -> 
     let (e', st') = step_expr (e, st) in (UintCast(e'), st')    
@@ -457,7 +474,8 @@ let rec step_expr (e,st) = match e with
     | Reverted s -> failwith s
     | Returned vl -> (match vl with
       | [v] -> (expr_of_exprval v, pop_frame st)
-      | _ -> failwith "multiple return values not supported"
+      (* zero or multiple return values: a tuple, which can only be deconstructed *)
+      | _ -> (TupleVal (List.map expr_of_exprval vl), pop_frame st)
     )
     | CmdSt(c',st') -> (ExecFunCall(c'),st')
     )
@@ -504,13 +522,20 @@ and step_cmd = function
     | Assign(x,e) -> 
       let (e', st') = step_expr (e, st) in CmdSt(Assign(x,e'), st')
 
-    (* (x, ) = e, where e is a low-level call *)
+    (* (x1, ..., xn) = e: e is first evaluated to a tuple (v1, ..., vn),
+       then each xi (if present) is assigned vi, from left to right *)
+    | Decons(xl,TupleVal vl) when List.for_all is_val vl ->
+      if List.length xl <> List.length vl then failwith "deconstruction: wrong number of components" else
+      let c = List.fold_right2 (fun x v acc -> match x with
+        | Some x -> Seq(Assign(x,v), acc)
+        | None -> acc) xl vl Skip in
+      CmdSt(c, st)
+    (* (x, ) = e, where e is a low-level call: the value is the success flag *)
     | Decons(xl,e) when is_val e -> (match xl with
       | Some x :: _ -> CmdSt(Assign(x,e), st)
       | _ -> St st)
-    | Decons(xl,e) when is_low_call e ->
+    | Decons(xl,e) ->
       let (e', st') = step_expr (e, st) in CmdSt(Decons(xl,e'), st')
-    | Decons(_) -> failwith "TODO: multiple return values"
 
     | MapW(x,ek,ev) when is_val ek && is_val ev -> (
       match find_var_decl_in_sysstate st x with
@@ -591,21 +616,16 @@ and step_cmd = function
     | Req(e) -> 
       let (e', st') = step_expr (e, st) in CmdSt(Req(e'), st')
 
-    | Return(el) when List.for_all is_val el -> Returned (List.map exprval_of_expr el) 
-    | Return(el) -> (match el with
-      | [e] -> let (e', st') = step_expr (e, st) in CmdSt(Return([e']), st')
-      | _ -> failwith "TODO: multiple return values not supported")
+    (* return e1, ..., en: a component can be a tuple (e.g., return this.f();) *)
+    | Return(el) when List.for_all is_val el -> 
+      Returned (List.concat_map (function TupleVal vl -> List.map exprval_of_expr vl | v -> [exprval_of_expr v]) el)
+    | Return(el) -> let (el', st') = step_expr_list (el, st) in CmdSt(Return(el'), st')
     
     | Block(vdl,c) ->
         let r' = List.fold_left (fun acc vd ->
           match vd.ty with
-            | VarT(IntBT)        -> acc |> bind vd.name (Int 0) 
-            | VarT(UintBT)       -> acc |> bind vd.name (Uint 0)
-            | VarT(BoolBT)       -> acc |> bind vd.name (Bool false)
-            | VarT(AddrBT _)     -> acc |> bind vd.name (Addr "0")
-            | VarT(EnumBT _)     -> acc |> bind vd.name (Uint 0)
-            | VarT(ContractBT _) -> acc |> bind vd.name (Addr "0")
-            | VarT(UnknownBT _)  -> assert(false) (* should not happen after preprocessing *)
+            (* local variables are initialized with the default values of their types *)
+            | VarT(t)            -> acc |> bind vd.name (default_var_value t)
             | MapT(_) -> failwith "mappings cannot be used in local declarations" 
         ) botenv vdl in
         let fr,frl = (List.hd st.callstack),(List.tl st.callstack) in

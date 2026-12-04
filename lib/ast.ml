@@ -51,6 +51,8 @@ type expr =
      supported): it can only occur in a statement (bool b, ) = e; or (b, ) = e; *)
   | LowCall of expr * expr * string option * expr list
   | ExecLowCall of cmd                  (* Runtime only: the callee body being reduced *)
+  | TupleVal of expr list               (* Runtime only: the values returned by a function with
+                                           zero or more than one return values *)
   
 (* Abstract syntax of commands *)
           

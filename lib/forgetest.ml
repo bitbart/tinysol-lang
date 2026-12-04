@@ -3,7 +3,7 @@
 (******************************************************************************)
 
 (*
-  A Forge test file (e.g. contracts/examples/Bank.t.sol) is executed by both
+  A Forge test file (e.g. contracts/Bank.t.sol) is executed by both
   `forge test` and `tinysol test`, so that the results can be compared.
 
   The test contract is the contract in the file that inherits (from Test).
@@ -117,7 +117,7 @@ let rec prep ctx e =
   | FunCall(a,f,v,args) -> FunCall(p a, f, p v, List.map p args)
   | LowCall(a,v,sg,args) -> LowCall(p a, p v, sg, List.map p args)
   | BoolConst _ | IntConst _ | IntVal _ | UintVal _ | AddrConst _
-  | BlockNum | Var _ | EnumOpt _ | ExecFunCall _ | ExecLowCall _ -> e
+  | BlockNum | Var _ | EnumOpt _ | ExecFunCall _ | ExecLowCall _ | TupleVal _ -> e
 
 let int_of_val = function
   | Int n | Uint n -> n

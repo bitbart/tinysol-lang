@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Conformance check between tinysol and Solidity.
 #
-# Runs the given Forge test files (default: all *.t.sol under contracts/;
+# Runs the given Forge test files (default: all *.t.sol under contracts/ and regression/;
 # a directory stands for all the *.t.sol files under it)
 # both with `forge test` (actual Solidity/EVM) and with `tinysol test`,
 # and compares the outcome of each test function.
 #
 # Usage: scripts/conformance.sh [-v] [file.t.sol | dir ...]
-#   e.g. scripts/conformance.sh contracts/examples
+#   e.g. scripts/conformance.sh regression
 #   -v   also show the failure reasons
 #
 # Tests listed in scripts/known_divergences.txt are expected to diverge
@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.."
 verbose=0
 if [[ "${1:-}" == "-v" ]]; then verbose=1; shift; fi
 
-[[ $# -gt 0 ]] || set -- contracts
+[[ $# -gt 0 ]] || set -- contracts regression
 files=()
 for arg in "$@"; do
   if [[ -d $arg ]]; then

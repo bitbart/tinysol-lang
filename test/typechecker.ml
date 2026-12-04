@@ -925,7 +925,7 @@ let%test "test_typecheck_div_5" = test_typecheck
       uint x;
       function f(uint y) public { x = y / 0; }
   }"
-  false
+  true (* as in solc: division by zero is a static error only between literals (here it reverts at runtime) *)
 
 let%test "test_typecheck_div_6" = test_typecheck
   "contract C {
@@ -1146,3 +1146,319 @@ let%test "test_typecheck_lowcall_10" = test_typecheck
     function foo(address a) public { (succ, ) = a.call(\"\"); }
   }"
   false
+
+(* multiple return values *)
+
+let%test "test_typecheck_decons_1" = test_typecheck
+  "contract C {
+    int x;
+    bool b;
+    function f() public view returns (int,bool) { return(x,b); }
+    function g() public { int y; bool z; (y,z) = this.f(); x +=y; b = !z; }
+  }"
+  true
+
+let%test "test_typecheck_decons_2" = test_typecheck
+  "contract C {
+    function f(uint n) public view returns (int,bool,address) { return(1,n > 0,msg.sender); }
+    function g() public view returns (bool) { (int y, , address a) = this.f(3); (, bool z, ) = this.f(0); return z; }
+  }"
+  true
+
+let%test "test_typecheck_decons_3" = test_typecheck
+  "contract C {
+    int x;
+    bool b;
+    function f() public view returns (int,bool) { return(x,b); }
+    function g() public { (x,b) = this.f(); }
+    function h() public view returns (int,bool) { return this.f(); }
+  }"
+  true
+
+(* wrong number of components *)
+let%test "test_typecheck_decons_4" = test_typecheck
+  "contract C {
+    function f() public pure returns (int,bool) { return(1,true); }
+    function g() public view { int y; (y, , ) = this.f(); }
+  }"
+  false
+
+let%test "test_typecheck_decons_5" = test_typecheck
+  "contract C {
+    function f() public pure returns (int,bool) { return(1,true); }
+    function g() public view { int y; int z; (y,z) = this.f(); }
+  }"
+  false (* wrong type *)
+
+let%test "test_typecheck_decons_6" = test_typecheck
+  "contract C {
+    function f() public pure returns (uint,bool) { return(1,true); }
+    function g() public view { int y; bool z; (y,z) = this.f(); }
+  }"
+  false (* uint is not convertible to int *)
+
+let%test "test_typecheck_decons_7" = test_typecheck
+  "contract C {
+    function f() internal pure returns (int,bool) { return(1,true); }
+    function g() public view { (int y, bool z) = this.f(); }
+  }"
+  false (* f is not external *)
+
+let%test "test_typecheck_decons_8" = test_typecheck
+  "contract C {
+    function f() public pure returns (int,bool) { return(1,true); }
+    function g() public view { (int y, bool z) = this.h(); }
+  }"
+  false (* h does not exist *)
+
+let%test "test_typecheck_decons_9" = test_typecheck
+  "contract C {
+    function f(int n) public pure returns (int,bool) { return(n,true); }
+    function g() public view { (int y, bool z) = this.f(true); }
+  }"
+  false (* wrong argument type *)
+
+let%test "test_typecheck_decons_10" = test_typecheck
+  "contract C {
+    int constant N = 1;
+    function f() public pure returns (int,bool) { return(1,true); }
+    function g() public { bool z; (N, z) = this.f(); }
+  }"
+  false (* N is constant *)
+
+let%test "test_typecheck_decons_11" = test_typecheck
+  "contract C {
+    function f() public pure returns (int,int) { return(1,2); }
+    function g() public view { int y; (y, y) = this.f(); }
+  }"
+  false (* y is assigned twice *)
+
+let%test "test_typecheck_decons_12" = test_typecheck
+  "contract C {
+    function f() public pure returns (int,bool) { return(1,true); }
+    function g() public view returns (int) { return this.f(); }
+  }"
+  false (* returning a pair from a function that returns one value *)
+
+let%test "test_typecheck_decons_13" = test_typecheck
+  "contract C {
+    int x;
+    function g() public { int y; int z; (y, z) = x; }
+  }"
+  false (* the right-hand side must be a function call *)
+
+let%test "test_typecheck_decons_14" = test_typecheck
+  "contract C {
+    int x;
+    function f() public pure returns (int,bool) { return(1,true); }
+    function g() public view { (x, ) = this.f(); }
+  }"
+  false (* g writes x, so it cannot be view *)
+
+(********************************************************************************
+ function calls (the expected results coincide with those of solc)
+ ********************************************************************************)
+
+(* typechecks the first contract in cl, where the other ones are used to typecheck calls to their functions *)
+let test_typecheck_with (cl : string list) (exp : bool) =
+  let cl = List.map (fun s -> s |> parse_contract |> preprocess_contract) cl in
+  match typecheck_contract ~others:cl (List.hd cl) with
+    | Ok() -> exp
+    | _ -> not exp
+
+let%test "test_typecheck_funcall_1" = test_typecheck_with
+  ["contract C {
+    int x;
+    function f() public view returns (uint) { return(x>0); }
+}"]
+  false (* returns a bool, but declared to return uint *)
+
+let%test "test_typecheck_funcall_2" = test_typecheck_with
+  ["contract C {
+    int x;
+    function f(int y) public { x = y; }
+    function g() public { this.f(); }
+}"]
+  false (* too few arguments *)
+
+let%test "test_typecheck_funcall_3" = test_typecheck_with
+  ["contract C {
+    uint x;
+    function f() public pure returns(int) { return(1); }
+    function g() public { bool b; b = this.f(); }
+}"]
+  false (* f returns int, but the caller expects bool *)
+
+let%test "test_typecheck_funcall_4" = test_typecheck_with
+  ["contract C {
+    int x;
+    bool b;
+    function f() public view returns (int,bool) { return(x,b); }
+    function g() public { int w; int y; bool z; (w,y,z) = this.f(); x +=y; b = !z; }
+}"]
+  false (* f returns a pair, but the assignment refers to a triple *)
+
+let%test "test_typecheck_funcall_5" = test_typecheck_with
+  ["contract C {
+    int x;
+    bool b;
+    function f() public view returns (int,bool) { return(x,b); }
+    function g() public { bool y; bool z; (y,z) = this.f(); }
+}"]
+  false (* the first component has the wrong type *)
+
+let%test "test_typecheck_funcall_6" = test_typecheck_with
+  ["contract C {
+    int x;
+    function f(int y) public { x = y; }
+    function g() public { this.f(1, 2); }
+}"]
+  false (* too many arguments *)
+
+let%test "test_typecheck_funcall_7" = test_typecheck_with
+  ["contract C {
+    int x;
+    function f(int y) public { x = y; }
+    function g() public { this.f(true); }
+}"]
+  false (* wrong argument type *)
+
+let%test "test_typecheck_funcall_8" = test_typecheck_with
+  ["contract C {
+    int x;
+    function f(int y) internal { x = y; }
+    function g() public { this.f(1); }
+}"]
+  false (* internal functions cannot be called as this.f *)
+
+let%test "test_typecheck_funcall_9" = test_typecheck_with
+  ["contract C {
+    function g() public { this.h(); }
+}"]
+  false (* undeclared function *)
+
+let%test "test_typecheck_funcall_10" = test_typecheck_with
+  ["contract C {
+    function f() public { }
+    function g(address a) public { a.f(); }
+}"]
+  false (* functions cannot be called on addresses *)
+
+let%test "test_typecheck_funcall_11" = test_typecheck_with
+  ["contract C {
+    D d;
+    function g() public { d.f(); }
+}"]
+  false (* undeclared contract *)
+
+let%test "test_typecheck_funcall_12" = test_typecheck_with
+  ["contract C {
+    D d;
+    function g() public { d.f(1); }
+}"; "contract D {
+    function f(bool b) public { }
+}"]
+  false (* wrong argument type in a call to another contract *)
+
+let%test "test_typecheck_funcall_13" = test_typecheck_with
+  ["contract C {
+    D d;
+    function g() public { bool b; b = d.f(); }
+}"; "contract D {
+    function f() public pure returns (uint) { return 1; }
+}"]
+  false (* wrong return type in a call to another contract *)
+
+let%test "test_typecheck_funcall_14" = test_typecheck_with
+  ["contract C {
+    function f() public { }
+    function g() public { this.f{value: 1}(); }
+}"]
+  false (* ETH sent to a non-payable function *)
+
+let%test "test_typecheck_funcall_15" = test_typecheck_with
+  ["contract C {
+    function f() public { }
+    function g() public { int y; y = this.f(); }
+}"]
+  false (* a function without return values used in an expression *)
+
+let%test "test_typecheck_funcall_16" = test_typecheck_with
+  ["contract C {
+    function f() public pure returns (int,bool) { return (1, true); }
+    function g() public view returns (int) { return this.f() + 1; }
+}"]
+  false (* a function with multiple return values used in an expression *)
+
+let%test "test_typecheck_funcall_17" = test_typecheck_with
+  ["contract C {
+    D d;
+    function g() public view { d.f(); }
+}"; "contract D {
+    uint x;
+    function f() public { x = 1; }
+}"]
+  false (* a view function calling a non-view function *)
+
+let%test "test_typecheck_funcall_18" = test_typecheck_with
+  ["contract C {
+    function g(address a) public { D d; d = D(a); }
+}"; "contract D {
+    receive() external payable { }
+}"]
+  false (* non-payable address converted to a contract that can receive ETH *)
+
+let%test "test_typecheck_funcall_19" = test_typecheck_with
+  ["contract C {
+    D d;
+    function g() public { payable(d).transfer(1); }
+}"; "contract D {
+    function f() public { }
+}"]
+  false (* payable(d), where d cannot receive ETH *)
+
+let%test "test_typecheck_funcall_20" = test_typecheck_with
+  ["contract C {
+    function f(address a) public { }
+    function g() public { this.f(this); }
+}"]
+  false (* this has a contract type, not address *)
+
+let%test "test_typecheck_funcall_21" =
+  (try test_typecheck_with ["contract C {
+    receive() external payable { }
+    function g() public { this.receive(); }
+}"] false with _ -> true) (* receive cannot be called by name (syntax error) *)
+
+let%test "test_typecheck_funcall_22" = test_typecheck_with
+  ["contract C {
+    D d;
+    function g() public view returns (uint) { return d.f(2) + d.h(); }
+}"; "contract D {
+    uint x;
+    function f(uint n) public view returns (uint) { return n + x; }
+    function h() external pure returns (uint) { return 1; }
+}"]
+  true (* calls to view/pure functions of another contract *)
+
+let%test "test_typecheck_funcall_23" = test_typecheck_with
+  ["contract C {
+    D d;
+    uint x;
+    function g() public payable { d.pay{value: msg.value}(); x = d.get(); }
+    function h(address a) public { d = D(payable(a)); payable(d).transfer(1); }
+}"; "contract D {
+    uint public y;
+    receive() external payable { }
+    function pay() public payable { y = msg.value; }
+    function get() public view returns (uint) { return y; }
+}"]
+  true (* payable calls, conversions, getters *)
+
+let%test "test_typecheck_funcall_24" = test_typecheck_with
+  ["contract C {
+    int x;
+    function f(int y) public { x = y; }
+    function g(address a) public returns (address) { this.f(1); return address(this); }
+}"]
+  true (* address(this) *)

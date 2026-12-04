@@ -5,12 +5,13 @@ open Cli_ast
 (*                Conversion between values and expressions                   *)
 (******************************************************************************)
 
-let is_val = function
+let rec is_val = function
   | BoolConst _ 
   | IntConst _
   | IntVal _
   | UintVal _
   | AddrConst _ -> true
+  | TupleVal el -> List.for_all is_val el
   | _ -> false
 
 let exprval_of_expr = function
@@ -429,6 +430,7 @@ let rec resolve_unknown_expr enums = function
   | ExecFunCall(_) -> assert(false) (* should not happen during preprocessing *) 
   | LowCall(e_to,e_value,sg,e_args) -> LowCall(resolve_unknown_expr enums e_to,resolve_unknown_expr enums e_value,sg,List.map (fun e -> resolve_unknown_expr enums e) e_args)
   | ExecLowCall(_) -> assert(false) (* should not happen during preprocessing *)
+  | TupleVal(_) -> assert(false) (* should not happen during preprocessing *)
  
 let rec resolve_unknown_cmd enums = function
   | Skip          -> Skip
@@ -520,6 +522,7 @@ let map_subexpr (f : expr -> expr) (e : expr) : expr = match e with
   | ContractCast(x,a) -> ContractCast(x, f a)
   | FunCall(a,g,v,al) -> FunCall(f a, g, f v, List.map f al)
   | LowCall(a,v,sg,al) -> LowCall(f a, f v, sg, List.map f al)
+  | TupleVal al -> TupleVal (List.map f al)
 
 let rec fold_literals_expr (e : expr) : expr =
   (* comparisons between literals are folded only when some side is not an

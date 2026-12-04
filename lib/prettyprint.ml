@@ -48,6 +48,7 @@ let rec vars_of_expr = function
   | LowCall(e_to,e_value,_,e_args) -> union (vars_of_expr e_to) (union (vars_of_expr e_value) 
     (List.fold_left (fun acc ea -> union acc (vars_of_expr ea)) [] e_args))
   | ExecLowCall(c) -> vars_of_cmd c
+  | TupleVal(el) -> List.fold_left (fun acc e -> union acc (vars_of_expr e)) [] el
 
 and vars_of_cmd = function
   | Skip | Placeholder -> []
@@ -144,7 +145,7 @@ let rec string_of_expr = function
   | EnumCast(x,e) -> x ^ "(" ^ string_of_expr e ^ ")"
   | ContractCast(x,e) -> x ^ "(" ^ string_of_expr e ^ ")"
   | FunCall(e_to,f,e_value,e_args) -> string_of_expr e_to ^ "." ^ f ^ 
-    "{value:" ^ string_of_expr e_value ^ "}" ^
+    (if e_value = IntConst 0 then "" else "{value:" ^ string_of_expr e_value ^ "}") ^
     "(" ^ (List.fold_left (fun acc ea -> acc ^ (if acc="" then "" else ",") ^ string_of_expr ea) "" e_args) ^ ")"
   | ExecFunCall(c) -> "<" 
     ^ string_of_cmd c 
@@ -156,6 +157,7 @@ let rec string_of_expr = function
       | Some s -> "abi.encodeWithSignature(\"" ^ s ^ "\"" ^
         (List.fold_left (fun acc ea -> acc ^ "," ^ string_of_expr ea) "" e_args) ^ ")") ^ ")"
   | ExecLowCall(c) -> "<" ^ string_of_cmd c ^ ">"
+  | TupleVal(el) -> "(" ^ String.concat "," (List.map string_of_expr el) ^ ")"
 
 and string_of_expr_list el = 
   let rec helper el = match el with 
@@ -185,7 +187,7 @@ and string_of_cmd = function
     ^ string_of_cmd c 
     ^ "}"
   | ProcCall(e_to,f,e_value,e_args) -> string_of_expr e_to ^ "." ^ f ^ 
-    "{value:" ^ string_of_expr e_value ^ "}" ^
+    (if e_value = IntConst 0 then "" else "{value:" ^ string_of_expr e_value ^ "}") ^
     "(" ^ (List.fold_left (fun acc ea -> acc ^ (if acc="" then "" else ",") ^ string_of_expr ea) "" e_args) ^ ")"
   | ExecProcCall(c) -> "{" 
     ^ string_of_cmd c 

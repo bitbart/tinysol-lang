@@ -487,3 +487,29 @@ let%test "test_parse_modifier_14" = test_parse
 let%test "test_parse_modifier_15" = test_parse
   "contract C { modifier m { _; _; } function f() public m returns (uint) { return 1; } }"
   false (* return with multiple placeholders *)
+
+(********************************************************************************
+ destructuring assignments and declarations
+ ********************************************************************************)
+
+let%test "test_parse_decons_1" = test_parse_cmd
+  "(y, z) = this.f();"
+  (Decons([Some "y"; Some "z"], FunCall(This, "f", IntConst 0, [])))
+
+let%test "test_parse_decons_2" = test_parse_cmd
+  "(, z, ) = c.f(1);"
+  (Decons([None; Some "z"; None], FunCall(Var "c", "f", IntConst 0, [IntConst 1])))
+
+let%test "test_parse_decons_3" = test_parse_cmd
+  "(int y, bool z) = this.f();"
+  (Block([{ ty = VarT(IntBT); name = "y" }; { ty = VarT(BoolBT); name = "z" }],
+    Decons([Some "y"; Some "z"], FunCall(This, "f", IntConst 0, []))))
+
+let%test "test_parse_decons_4" = test_parse_cmd
+  "(, uint z) = this.f();"
+  (Block([{ ty = VarT(UintBT); name = "z" }],
+    Decons([None; Some "z"], FunCall(This, "f", IntConst 0, []))))
+
+(* declarations and assignments cannot be mixed *)
+let%test "test_parse_decons_5" =
+  (try let _ = parse_cmd "(int y, z) = this.f();" in false with _ -> true)

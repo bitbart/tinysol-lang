@@ -10,8 +10,28 @@ let normalize_addr (a : string) : string =
   let i = strip 0 in
   "0x" ^ String.sub digits i (String.length digits - i)
 
+(* integer literals are OCaml native integers (63 bits) *)
+let int_lit (n : string) : int = match int_of_string_opt n with
+  | Some i -> i
+  | None -> failwith ("integer literal " ^ n ^ " does not fit in 63 bits")
+
 (* the branches of if are not wrapped in a block (blockify adds the needed blocks) *)
 let unblock = function Block([], c) -> c | c -> c
+
+(* components of a destructuring assignment/declaration *)
+type decons_component = DEmpty | DVar of ide | DDecl of local_var_decl
+
+(* (x1, ..., xn) = e  or  (T1 x1, ..., Tn xn) = e, where some components can be empty.
+   As in Solidity, the two forms cannot be mixed *)
+let decons cl e =
+  let is_var = function DVar _ -> true | _ -> false in
+  let is_decl = function DDecl _ -> true | _ -> false in
+  if List.exists is_var cl && List.exists is_decl cl then
+    failwith "destructuring: cannot mix declarations and assignments"
+  else
+    let xl = List.map (function DEmpty -> None | DVar x -> Some x | DDecl vd -> Some vd.name) cl in
+    let dl = List.filter_map (function DDecl vd -> Some vd | _ -> None) cl in
+    List.fold_right (fun vd acc -> Seq(Decl vd, acc)) dl (Decons(xl, e))
 
 (* functions must have exactly one visibility specifier *)
 let proc f al atl ret c = match Modifiers.split_attrs f atl with
@@ -174,7 +194,7 @@ actual_args:
   | a = separated_list(ARGSEP, value) { a } ;
 
 value:
-  | n = CONST { Int (int_of_string n) }
+  | n = CONST { Int (int_lit n) }
   | s = STRING { Addr s }
   | TRUE { Bool true }
   | FALSE { Bool false }
@@ -190,7 +210,7 @@ opt_weivalue:
   | { IntConst 0 }
 
 expr:
-  | n = CONST { IntConst(int_of_string n) }
+  | n = CONST { IntConst(int_lit n) }
   | s = STRING { AddrConst(s) }
   | THIS { This }
   | MSGSENDER { Var("msg.sender") }
@@ -204,7 +224,8 @@ expr:
   | FALSE { BoolConst false }
   | BLOCKNUM { BlockNum }
   | NOT; e=expr { Not e }
-  | MINUS; e=expr %prec UMINUS { Sub(IntConst 0, e) }
+  /* -e is (-1)*e: as in Solidity, it is only defined for signed integers */
+  | MINUS; e=expr %prec UMINUS { Mul(IntConst (-1), e) }
   | e1=expr; AND; e2=expr { And(e1,e2) }
   | e1=expr; OR; e2=expr { Or(e1,e2) }
   | e1=expr; PLUS; e2=expr { Add(e1,e2) }
@@ -287,9 +308,10 @@ local_var_decl:
   | t = ID; x = ID { { ty = VarT(UnknownBT(t)); name = x; } }
 ;
 
-opt_id_decons:
-  | x = ID; { Some x }
-  | /* empty */ { None }
+decons_component:
+  | x = ID; { DVar x }
+  | vd = local_var_decl; { DDecl vd }
+  | /* empty */ { DEmpty }
 
 nonseq_cmd:
   | SKIP; CMDSEP;  { Skip }
@@ -307,9 +329,8 @@ nonseq_cmd:
   /* the placeholder _ in modifiers */
   | UNDERSCORE; CMDSEP; { Placeholder }
   | e_to = expr; DOT; f = ID; e_value = opt_weivalue; LPAREN; e_args = separated_list(ARGSEP, expr); RPAREN; CMDSEP; { ProcCall(e_to,f,e_value,e_args) }
-  | LPAREN; xl = separated_nonempty_list(ARGSEP,opt_id_decons); RPAREN; TAKES; e = expr; CMDSEP; { Decons(xl,e) }
-  /* (bool b, ) = e; declares b (used for the result of low-level calls) */
-  | LPAREN; BOOL; x = ID; ARGSEP; RPAREN; TAKES; e = expr; CMDSEP; { Seq(Decl { ty = VarT(BoolBT); name = x }, Decons([Some x; None],e)) }
+  /* destructuring assignment (x, , z) = e; or declaration (T1 x, , T3 z) = e; */
+  | LPAREN; cl = separated_nonempty_list(ARGSEP,decons_component); RPAREN; TAKES; e = expr; CMDSEP; { decons cl e }
 ;
 
 (* a single statement: the branches of if are statements, not sequences *)
@@ -339,12 +360,6 @@ opt_returns:
 opt_cmd:
   | c = cmd { c}
   | { Skip }
-
-opt_fun_mutability_t:
-  | PURE { Pure }
-  | VIEW { View }
-  | PAYABLE { Payable }
-  | /* default */ { NonPayable }
 
 opt_payable:
   | PAYABLE { true }
@@ -386,7 +401,7 @@ formal_arg:
 ;
 
 opt_weivalue_tx:
-  | LBRACE; VALUE; COLON; n = CONST; RBRACE; { int_of_string n }
+  | LBRACE; VALUE; COLON; n = CONST; RBRACE; { int_lit n }
   | { 0 }
 
 transaction:
@@ -415,12 +430,12 @@ transaction:
 
 cli_cmd:
   | tx = transaction { CallFun tx }
-  | FAUCET; a = ADDRLIT; n = CONST { Faucet(a, int_of_string n) }
+  | FAUCET; a = ADDRLIT; n = CONST { Faucet(a, int_lit n) }
   | DEPLOY; tx = transaction; contract_name = STRING; filename = STRING { Deploy(tx,contract_name,filename) }
   | ASSERT; a = ADDRLIT; e = expr; EOF; { Assert(a,e) }
   | ASSERT; LASTREVERTED { LastReverted }
   | ASSERT; NOT; LASTREVERTED { NotLastReverted }
-  | BLOCKNUM; TAKES; n = CONST; { SetBlockNum(int_of_string n) }
+  | BLOCKNUM; TAKES; n = CONST; { SetBlockNum(int_lit n) }
 ;
 
 /******************************************************************************/

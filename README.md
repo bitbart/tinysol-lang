@@ -51,10 +51,12 @@ dune test
 
 ## Differences from Solidity
 
-TinySol covers a fragment of Solidity. Within this fragment, its semantics is meant to coincide
-with that of Solidity, with the deliberate differences and restrictions listed below.
-The tests that diverge because of them are listed in
-[scripts/known_divergences.txt](scripts/known_divergences.txt).
+TinySol covers a fragment of Solidity. Within this fragment, its semantics and its typechecker
+are meant to coincide with those of Solidity, with the deliberate differences and restrictions
+listed below. This claim is checked by the regression tests (see [Testing](#testing-contracts-with-forge)):
+the tests that diverge because of these differences are listed in
+[scripts/known_divergences.txt](scripts/known_divergences.txt) (semantics) and marked in
+[regression/typecheck](regression/typecheck) (typechecker).
 
 ### Gas
 
@@ -122,15 +124,58 @@ cases, TinySol rejects them:
 
 Not supported: `virtual`/`override` modifiers (TinySol has no inheritance). `_` is a keyword.
 
+### Multiple return values
+
+Supported, with the same semantics as in Solidity:
+- functions with multiple return values: `function f() public view returns (int, bool) { return (x, b); }`;
+  a function that terminates without `return` returns the default values of its return types;
+- destructuring assignments `(y, z) = e.f(...);` (to local or state variables) and declarations
+  `(int y, bool z) = e.f(...);`, possibly with empty components (e.g., `(, bool z) = e.f();`);
+- `return e.f(...);`, where `f` returns multiple values.
+
+Not supported, or different:
+- tuple expressions other than function calls (e.g., `(x, y) = (y, x);`), and nested tuples;
+- assigning the same variable more than once in a destructuring assignment (e.g., `(y, y) = e.f();`)
+  is rejected by the typechecker (Solidity accepts it);
+- in Forge tests, the test contract cannot destructure the values returned by a call.
+
+### Typechecking of function calls
+
+As in Solidity, the typechecker checks that:
+- the called function is declared in the contract type of the callee (`this` has the type of the
+  current contract), and it is `public` or `external`; functions cannot be called on addresses,
+  and `receive()`/`fallback()` cannot be called by name;
+- the number and the types of the arguments match those of the parameters;
+- ETH (`{value: v}`) is only sent to `payable` functions;
+- a call in an expression returns exactly one value, of the expected type; the number and the types
+  of the values in a destructuring assignment match those returned by the function;
+- the mutability of the caller (`view`/`pure`) is compatible with that of the callee;
+- `address(c)` is allowed for contracts, while `payable(c)` requires that the contract `c` can
+  receive ETH (it has a `receive()` or a payable `fallback()`), and a non-payable address cannot be
+  converted to such a contract (`C(payable(a))` is needed).
+
+`tinysol typecheck <file>` typechecks each contract in the file, and uses the other contracts in
+the same file to typecheck calls to their functions: a call to a contract that is not in the file
+is an error (as in Solidity, where it would need an `import`, which `tinysol typecheck` does not
+follow).
+
 ### Other differences
 
-- integers are OCaml native integers (63 bits): no `uint256` overflow, and no overflow checks;
-  integer literals in the source must fit in 63 bits (but literal expressions are evaluated with
-  arbitrary precision);
-- initializers of state variables (including `constant` and `immutable` ones) must be literals:
-  Solidity also admits expressions (e.g., `int constant M = N + 1;`). As in Solidity, `constant`
+- integers are OCaml native integers (63 bits). As in Solidity, arithmetic is checked: an operation
+  reverts when its result does not fit in 63 bits (Solidity reverts beyond 256 bits), and a `uint`
+  cannot become negative. Converting a negative `int` to `uint` reverts (Solidity gives 2^256 + n).
+  So, when TinySol does not revert, the result coincides with that of Solidity. Integer literals in
+  the source must fit in 63 bits (but literal expressions are evaluated with arbitrary precision);
+- initializers of state variables (including `constant` and `immutable` ones) must be nonnegative
+  literals: Solidity also admits expressions (e.g., `int constant M = N + 1;`). As in Solidity, `constant`
   variables must be initialized and can never be assigned, while `immutable` variables can only
-  be assigned in the constructor (possibly more than once, even when initialized, as in solc ≥ 0.8.21).
+  be assigned in the constructor (possibly more than once, even when initialized, as in solc ≥ 0.8.21);
+- `skip`, `value`, `balance`, `transfer`, `call`, `fallback`, `receive`, `modifier`, `_`, and the
+  keywords of the legacy test format (`faucet`, `deploy`, `assert`, `lastReverted`) are keywords,
+  so they cannot be used as identifiers;
+- not supported: internal function calls (`f()`: TinySol only has external calls `this.f()`),
+  tuple expressions (`(x, y) = (y, x)`), arrays, structs, strings, `bytes`, events, inheritance,
+  loops, `delete`, `revert`, `assert`, and `emit`.
 
 ## Testing contracts with Forge
 
@@ -150,14 +195,21 @@ Forge dependencies live in `deps/` (instead of the usual `lib/`, which contains 
 
 ### Organization of the tests
 
-- [contracts/examples](contracts/examples): sample contracts (Bank, Crowdfund, Escrow, EtherStore, EtherStoreCall, PriceBet,
+- [contracts](contracts): sample contracts (Bank, Crowdfund, Escrow, EtherStore, EtherStoreCall, PriceBet,
   SimpleTransfer, Vault), each with its Forge test (`*.t.sol`);
-- [contracts/regression](contracts/regression): regression tests of specific features of tinysol
-  (e.g., division, constants, `transfer`, modifiers), and of the bugs fixed along the way.
+- [regression](regression): regression tests of the features of tinysol, and of the bugs fixed along the way:
+  - expressions and types: `Arithmetic` (checked arithmetic, conversions), `Division`, `Types`
+    (default values, mappings with all key/value types, getters, enums), `Constants`, `Conditionals`
+    (also short-circuit and conditional expressions), `Mappings`, `Scoping`;
+  - calls and transfers: `FunctionCalls`, `MultipleReturns`, `Environment` (`msg.sender`, `msg.value`,
+    balances, `block.number`, rollback of nested effects), `Transfer`, `LowLevelCall`, `Modifiers`;
+- [regression/typecheck](regression/typecheck): typechecking tests, i.e. small contracts that must be
+  accepted or rejected both by solc and by the tinysol typechecker (see
+  [Typechecking conformance](#typechecking-conformance)).
 
 ### Writing a test
 
-Consider the sample [Bank](contracts/examples/Bank.sol) contract:
+Consider the sample [Bank](contracts/Bank.sol) contract:
 ```solidity
 //SPDX-License-Identifier: UNLICENSED
 pragma solidity >= 0.8.2;
@@ -175,11 +227,12 @@ contract Bank {
 
         credits[msg.sender] -= amount;
 
-        payable(msg.sender).transfer(amount);
+        (bool success,) = msg.sender.call{value: amount}("");
+        require(success);
     }
 }
 ```
-A test for this contract is [Bank.t.sol](contracts/examples/Bank.t.sol):
+A test for this contract is [Bank.t.sol](contracts/Bank.t.sol) (excerpt):
 ```solidity
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity >= 0.8.2;
@@ -223,29 +276,29 @@ contract BankTest is Test {
 
 To run the tests with tinysol:
 ```bash
-dune exec tinysol test contracts/examples/Bank.t.sol
+dune exec tinysol test contracts/Bank.t.sol
 ```
 ```
-Ran 3 tests for contracts/examples/Bank.t.sol:BankTest
-[PASS] test_deposit()
-[PASS] test_withdraw()
+Ran 12 tests for contracts/Bank.t.sol:BankTest
+[PASS] test_assets_dec_onlyif_deposit_violated()
+...
 [PASS] test_withdraw_zero()
-Suite result: ok. 3 passed; 0 failed
+Suite result: ok. 12 passed; 0 failed
 ```
 To run them with Solidity:
 ```bash
 forge test
 ```
-To run all the tests (`contracts/**/*.t.sol`) on both sides, and compare the outcome of each test:
+To run all the tests (`contracts/**/*.t.sol` and `regression/**/*.t.sol`) on both sides, and compare the outcome of each test:
 ```bash
 scripts/conformance.sh                       # add -v to see failure reasons
-scripts/conformance.sh contracts/examples    # only the tests in a directory (or in given .t.sol files)
+scripts/conformance.sh regression            # only the tests in a directory (or in given .t.sol files)
 ```
 ```
 TEST                                                         FORGE    TINYSOL  VERDICT
-contracts/examples/Bank.t.sol:BankTest::test_deposit         PASS     PASS     ok
+contracts/Bank.t.sol:BankTest::test_deposit                  PASS     PASS     ok
 ...
-15 ok, 0 mismatches, 0 failing on both sides
+163 ok, 0 mismatches, 0 failing on both sides, 4 known divergences
 ```
 A `MISMATCH` means that tinysol and Solidity disagree on that test.
 The script exits with a non-zero status unless every test passes on both sides.
@@ -281,7 +334,8 @@ Limitations:
 - addresses computed by `new` and `makeAddr` differ from those of Forge, so tests should not depend
   on concrete address values;
 - avoid addresses `0x1`–`0x11` (EVM precompiles): use `makeAddr`;
-- low-level calls cannot be performed by the test contract (they can be performed by the tested contracts);
+- low-level calls cannot be performed by the test contract (they can be performed by the tested contracts),
+  nor can it destructure multiple return values;
 - tinysol integers are OCaml native integers (63 bits), so large values (e.g. Forge's default
   balance of the test contract) are not modelled exactly;
 - see also [Differences from Solidity](#differences-from-solidity).
@@ -291,6 +345,29 @@ Limitations:
 Tests whose outcome is expected to differ, because tinysol deliberately abstracts some aspects of
 the EVM, are listed (with the reason) in `scripts/known_divergences.txt`. `scripts/conformance.sh`
 reports them as `known divergence` without failing, and warns when a listed test no longer diverges.
+
+### Typechecking conformance
+
+Each file in [regression/typecheck](regression/typecheck) declares in its header whether it must be
+accepted or rejected by the typechecker (for rejected files, also the error reported by solc):
+```solidity
+// expect: reject
+// solc: Type address is not implicitly convertible to expected type address payable.
+contract C { address payable x; function f(address a) public { x = a; } }
+```
+Known divergences (i.e., valid Solidity that tinysol rejects, because it is outside the fragment or
+because of a deliberate restriction) are marked with an additional line `// tinysol: reject  (reason)`.
+To typecheck all the files with both solc (which must be in the `PATH`) and tinysol, and compare
+the outcomes:
+```bash
+scripts/typecheck_conformance.sh        # add -v to see the error messages
+```
+```
+FILE                                               EXPECT   SOLC     TINYSOL  VERDICT
+asg_addr_to_payable.sol                            reject   reject   reject   ok
+...
+123 ok, 0 mismatches, 11 known divergences
+```
 
 ### Legacy unit tests
 

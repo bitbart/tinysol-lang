@@ -1502,3 +1502,51 @@ let%test "test_default_return_1" = test_exec_fun
   }"
   ["0xA:0xD.run(\"0xC\")"]
   [("0xD","y==5"); ("0xD","z==0")]
+
+(********************************************************************************
+ multiple return values
+ ********************************************************************************)
+
+let c_decons = "contract C {
+    int x;
+    bool b;
+    uint u;
+    function set(int x_, bool b_) public { x = x_; b = b_; }
+    function f() public view returns (int,bool) { return(x,b); }
+    function g() public { int y; bool z; (y,z) = this.f(); x +=y; b = !z; }
+    function h(uint n) public pure returns (uint,bool,uint) { return (n+1, n > 5, n*2); }
+    function k() public { (u, , ) = this.h(2); (, b, ) = this.h(10); }
+    function fwd() public view returns (int,bool) { return this.f(); }
+    function l() public { (int y, bool z) = this.fwd(); x = y + 1; b = z; }
+    function noret() public pure returns (int,bool) { }
+    function m() public { x = 5; b = true; (x, b) = this.noret(); }
+  }"
+
+let%test "test_decons_1" = test_exec_tx c_decons ["0xA:0xC.set(3, false)"; "0xA:0xC.g()"] ["x==6"; "b"]
+let%test "test_decons_2" = test_exec_tx c_decons ["0xA:0xC.k()"] ["u==3"; "b"]
+let%test "test_decons_3" = test_exec_tx c_decons ["0xA:0xC.set(4, true)"; "0xA:0xC.l()"] ["x==5"; "b"]
+let%test "test_decons_4" = test_exec_tx c_decons ["0xA:0xC.m()"] ["x==0"; "!b"]
+
+(********************************************************************************
+ checked arithmetic (63 bits), default values of local variables
+ ********************************************************************************)
+
+let c_arith = "contract C {
+    uint x;
+    int y;
+    bool b;
+    function big(uint n) public { x = n * 4611686018427387903; }
+    function neg(int n) public { y = -n; }
+    function under(uint n) public { x = n - 1; }
+    function toUint(int n) public { x = uint(n); }
+    function locals() public { address a; int i; b = (a == address(0)) && (i == 0); }
+  }"
+
+let%test "test_arith_overflow_1" = test_exec_tx c_arith ["0xA:0xC.big(1)"] ["x==4611686018427387903"]
+(* 2 * (2^62 - 1) does not fit in 63 bits: the transaction reverts *)
+let%test "test_arith_overflow_2" = test_exec_tx c_arith ["0xA:0xC.big(1)"; "0xA:0xC.big(2)"] ["x==4611686018427387903"]
+let%test "test_arith_neg" = test_exec_tx c_arith ["0xA:0xC.neg(5)"] ["y==-5"]
+(* uint underflow reverts *)
+let%test "test_arith_underflow" = test_exec_tx c_arith ["0xA:0xC.big(1)"; "0xA:0xC.under(0)"] ["x==4611686018427387903"]
+let%test "test_arith_uint_of_int" = test_exec_tx c_arith ["0xA:0xC.toUint(3)"] ["x==3"]
+let%test "test_local_defaults" = test_exec_tx c_arith ["0xA:0xC.locals()"] ["b"]
