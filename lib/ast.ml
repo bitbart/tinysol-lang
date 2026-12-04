@@ -12,9 +12,9 @@ type addr = string
 
 type expr =
   | BoolConst of bool
-  | IntConst of int
-  | IntVal of int       (* runtime only: integer expressions *)
-  | UintVal of int      (* runtime only: unsigned integer expressions *)
+  | IntConst of Z.t     (* integer literal (arbitrary precision) *)
+  | IntVal of Z.t       (* runtime only: int256 values *)
+  | UintVal of Z.t      (* runtime only: uint256 values *)
   | AddrConst of addr
   | BlockNum
   | This
@@ -112,8 +112,8 @@ and var_mutability_t =
 
 and exprval = 
   | Bool of bool 
-  | Int of int
-  | Uint of int
+  | Int of Z.t         (* int256 *)
+  | Uint of Z.t        (* uint256 *)
   | Addr of string
   | Map of (exprval -> exprval)
 
@@ -187,5 +187,5 @@ type transaction = {
   txto : addr;
   txfun : ide;
   txargs : exprval list;
-  txvalue : int;
+  txvalue : Z.t;
 }

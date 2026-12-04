@@ -5,13 +5,14 @@ open TinysolLib.Main
 
 (********************************************************************************
  test_exec_cmd : (command, n_steps, variable, expected value after n_steps)
+ Step-by-step tests: they check the state after exactly n_steps small steps
  ********************************************************************************)
 
 let test_exec_cmd (c,n_steps,var,exp_val) =
   c
   |> parse_cmd
   |> blockify_cmd (* TODO: enumify? *)
-  |> fun c -> exec_cmd n_steps c (push_callstack {callee="0xC"; callee_fun = Constr([], Skip, NonPayable); locals=[];} init_sysstate)
+  |> fun c -> exec_cmd_steps n_steps c (push_callstack {callee="0xC"; callee_fun = Constr([], Skip, NonPayable); locals=[];} init_sysstate)
   |> fun t -> match t with
   | St st -> Option.get (lookup_var var st) = exp_val
   | CmdSt(_,st) -> Option.get (lookup_var var st) = exp_val
@@ -19,61 +20,61 @@ let test_exec_cmd (c,n_steps,var,exp_val) =
   | Returned _ -> false
 
 let%test "test_exec_cmd_1" = test_exec_cmd
-  ("{ int x; x=51; skip; }", 2, "x", Int 51)  
+  ("{ int x; x=51; skip; }", 2, "x", Int (Z.of_int 51))  
 
 let%test "test_exec_cmd_2" = test_exec_cmd
-  ("{ int x; x=51; x=x+1; skip; }", 5, "x", Int 52)  
+  ("{ int x; x=51; x=x+1; skip; }", 5, "x", Int (Z.of_int 52))  
 
 let%test "test_exec_cmd_3" = test_exec_cmd
-  ("{ int x; x=51; { int x; x=42; } x=x+1; skip; }", 7, "x", Int 52)  
+  ("{ int x; x=51; { int x; x=42; } x=x+1; skip; }", 7, "x", Int (Z.of_int 52))  
 
 let%test "test_exec_cmd_4" = test_exec_cmd
-  ("{ int x; x=51; { int x; x=42; skip; skip; skip; } x=x+1; skip; }", 5, "x", Int 42)  
+  ("{ int x; x=51; { int x; x=42; skip; skip; skip; } x=x+1; skip; }", 5, "x", Int (Z.of_int 42))  
 
 let%test "test_exec_cmd_5" = test_exec_cmd
-  ("{ int x; x=51; { int x; x=x+1; skip; skip; skip; } x=x+1; skip; }", 6, "x", Int 1)  
+  ("{ int x; x=51; { int x; x=x+1; skip; skip; skip; } x=x+1; skip; }", 6, "x", Int (Z.of_int 1))  
 
 let%test "test_exec_cmd_6" = test_exec_cmd
-  ("{ int x; x=51; { int x; x=1; } { int x; x=x+3; } x=x+5; skip; }", 11, "x", Int 56)  
+  ("{ int x; x=51; { int x; x=1; } { int x; x=x+3; } x=x+5; skip; }", 11, "x", Int (Z.of_int 56))  
 
 let%test "test_exec_cmd_7" = test_exec_cmd
-  ("{ int x; x=51; { int y; y=x+1; skip; } { x = 0; } x=x+5; skip; }", 12, "x", Int 5)  
+  ("{ int x; x=51; { int y; y=x+1; skip; } { x = 0; } x=x+5; skip; }", 12, "x", Int (Z.of_int 5))  
 
 let%test "test_exec_cmd_8" = test_exec_cmd
-  ("{ int x; x=51; { int y; y=x+1; skip; } { int x; x = 0; } x=x+5; skip; }", 12, "x", Int 56)  
+  ("{ int x; x=51; { int y; y=x+1; skip; } { int x; x = 0; } x=x+5; skip; }", 12, "x", Int (Z.of_int 56))  
 
 let%test "test_exec_cmd_9" = test_exec_cmd
   ("{ bool b; b = 2==2; skip; }", 3, "b", Bool true)  
 
 let%test "test_exec_cmd_10" = test_exec_cmd
-  ("{ int x; if (x==0) x=1; else x=2; skip; }", 5, "x", Int 1)  
+  ("{ int x; if (x==0) x=1; else x=2; skip; }", 5, "x", Int (Z.of_int 1))  
 
 let%test "test_exec_cmd_11" = test_exec_cmd
-  ("{ int x; if (x>0) x=1; else x=2; skip; }", 5, "x", Int 2)  
+  ("{ int x; if (x>0) x=1; else x=2; skip; }", 5, "x", Int (Z.of_int 2))  
 
 let%test "test_exec_cmd_12" = test_exec_cmd
-  ("{ int x; bool b; if (b) x=2; else b=true; skip; }", 2, "x", Int 0)  
+  ("{ int x; bool b; if (b) x=2; else b=true; skip; }", 2, "x", Int (Z.of_int 0))  
 
 let%test "test_exec_cmd_13" = test_exec_cmd
-  ("{ int x; uint y; y=5; x = (y>5)?2:3; skip; }", 6, "x", Int 3)  
+  ("{ int x; uint y; y=5; x = (y>5)?2:3; skip; }", 6, "x", Int (Z.of_int 3))  
 
 let%test "test_exec_cmd_14" = test_exec_cmd
-  ("{ int x; uint y; y=5; x = (y<=5)?2:3; skip; }", 6, "x", Int 2)  
+  ("{ int x; uint y; y=5; x = (y<=5)?2:3; skip; }", 6, "x", Int (Z.of_int 2))  
 
 let%test "test_exec_cmd_15" = test_exec_cmd
-  ("{ int x; uint y; y=5; x = (y<=(x==0)?5:4)?2:3; skip; }", 9, "x", Int 2)  
+  ("{ int x; uint y; y=5; x = (y<=(x==0)?5:4)?2:3; skip; }", 9, "x", Int (Z.of_int 2))  
 
 let%test "test_exec_cmd_16" = test_exec_cmd
-  ("{ int x; uint y; y=5; x = (y<=(x!=0)?5:4)?2:3; skip; }", 9, "x", Int 3)  
+  ("{ int x; uint y; y=5; x = (y<=(x!=0)?5:4)?2:3; skip; }", 9, "x", Int (Z.of_int 3))  
 
 let%test "test_exec_cmd_17" = test_exec_cmd
-  ("{ int x; uint y1; int y0; y1=5; y0=8; x = (true)?int(y1):y0; skip; }", 7, "x", Int 5)  
+  ("{ int x; uint y1; int y0; y1=5; y0=8; x = (true)?int(y1):y0; skip; }", 7, "x", Int (Z.of_int 5))  
 
 let%test "test_exec_cmd_18" = test_exec_cmd
-  ("{ uint x; uint y; y = 6; x = (y>5)?uint(y):1 + 3; skip; }", 8, "x", Uint 6) 
+  ("{ uint x; uint y; y = 6; x = (y>5)?uint(y):1 + 3; skip; }", 8, "x", Uint (Z.of_int 6)) 
 
 let%test "test_exec_cmd_19" = test_exec_cmd
-  ("{ uint x; x=1; { int x; x=x+1; { int x; x=x+2; } x=x+3; } x=x+4; skip; }", 16, "x", Uint 5) 
+  ("{ uint x; x=1; { int x; x=x+1; { int x; x=x+2; } x=x+3; } x=x+4; skip; }", 16, "x", Uint (Z.of_int 5)) 
 
 (********************************************************************************
  test_exec_tx : 
@@ -85,10 +86,10 @@ let%test "test_exec_cmd_19" = test_exec_cmd
 let test_exec_tx (src: string) (txl: string list) (els : string list) =
   let txl = List.map parse_transaction txl in
   init_sysstate
-  |> faucet "0xA" 100
-  |> faucet "0xB" 100
-  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=0; } src 
-  |> exec_tx_list 1000 txl 
+  |> faucet "0xA" (Z.of_int 100)
+  |> faucet "0xB" (Z.of_int 100)
+  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=Z.of_int 0; } src 
+  |> exec_tx_list txl 
   |> fun st -> List.map (fun x -> x |> parse_expr |> eval_expr 
       { st with callstack = [{ callee = "0xC"; callee_fun = Constr([], Skip, NonPayable); locals = []}] } ) els 
   |> List.for_all (fun v -> v = Bool true)
@@ -352,8 +353,8 @@ let%test "test_block_2" = test_exec_tx
 
 let test_exec_constructor (src: string) (value: int) (args: exprval list) (els : string list) =
   init_sysstate
-  |> faucet "0xA" 100
-  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=args; txvalue=value; } src 
+  |> faucet "0xA" (Z.of_int 100)
+  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=args; txvalue=Z.of_int value; } src 
   |> fun st -> List.map (fun x -> x |> parse_expr |> eval_expr 
       { st with callstack = [{ callee = "0xC"; callee_fun = Constr([], Skip, NonPayable); locals = []}] } ) els 
   |> List.for_all (fun v -> v = Bool true)
@@ -403,7 +404,7 @@ let%test "test_constructor_6" = test_exec_constructor
     uint x; 
     constructor(uint _x) payable { x = _x; } 
   }"
-  0 [Uint 3] 
+  0 [Uint (Z.of_int 3)] 
   ["x==3"]
 
 let%test "test_constructor_7" = test_exec_constructor
@@ -411,7 +412,7 @@ let%test "test_constructor_7" = test_exec_constructor
     uint x; 
     constructor(uint y, int z) payable { x = y + uint(z); } 
   }"
-  0 [Uint 2; Int 1] 
+  0 [Uint (Z.of_int 2); Int (Z.of_int 1)] 
   ["x==3"]
 
 
@@ -425,11 +426,11 @@ let%test "test_constructor_7" = test_exec_constructor
 let test_exec_fun (src1: string) (src2: string) (txl : string list) (els : (addr * string) list) =
   let txl = List.map parse_transaction txl in
   init_sysstate
-  |> faucet "0xA" 200
-  |> faucet "0xB" 100
-  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=0; } src1 
-  |> deploy_contract { txsender="0xA"; txto="0xD"; txfun="constructor"; txargs=[]; txvalue=100; } src2 
-  |> exec_tx_list 1000 txl 
+  |> faucet "0xA" (Z.of_int 200)
+  |> faucet "0xB" (Z.of_int 100)
+  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=Z.of_int 0; } src1 
+  |> deploy_contract { txsender="0xA"; txto="0xD"; txfun="constructor"; txargs=[]; txvalue=Z.of_int 100; } src2 
+  |> exec_tx_list txl 
   |> fun st -> List.map (fun (a,x) -> x |> parse_expr |> eval_expr 
     { st with callstack = [ { callee = a; callee_fun = Constr([], Skip, NonPayable); locals = [] } ] }) els 
   |> List.for_all (fun v -> v = Bool true)
@@ -1291,8 +1292,8 @@ let%test "test_div_7" = test_exec_tx
 (* a non-integer literal in a non-literal context makes the deploy fail *)
 let%test "test_div_8" =
   let src = "contract C { int x; function f(int y) public { x = y * (2 / 3); } }" in
-  let st = init_sysstate |> faucet "0xA" 100 in
-  match exec_tx 1000 { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[Addr src]; txvalue=0; } st with
+  let st = init_sysstate |> faucet "0xA" (Z.of_int 100) in
+  match exec_tx { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[Addr src]; txvalue=Z.of_int 0; } st with
   | Error _ -> true
   | Ok _ -> false
 
@@ -1528,25 +1529,102 @@ let%test "test_decons_3" = test_exec_tx c_decons ["0xA:0xC.set(4, true)"; "0xA:0
 let%test "test_decons_4" = test_exec_tx c_decons ["0xA:0xC.m()"] ["x==0"; "!b"]
 
 (********************************************************************************
- checked arithmetic (63 bits), default values of local variables
+ checked arithmetic (uint256, int256), conversions, default values of local variables
  ********************************************************************************)
+
+let uint_max = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+let int_max = "57896044618658097711785492504343953926634992332820282019728792003956564819967"
+let int_min = "-57896044618658097711785492504343953926634992332820282019728792003956564819968"
 
 let c_arith = "contract C {
     uint x;
     int y;
     bool b;
-    function big(uint n) public { x = n * 4611686018427387903; }
+    function setMax() public { x = " ^ uint_max ^ "; }
+    function add(uint n) public { x = x + n; }
+    function mul(uint n) public { x = x * n; }
+    function setMin() public { y = " ^ int_min ^ "; }
+    function setMaxInt() public { y = " ^ int_max ^ "; }
+    function addInt(int n) public { y = y + n; }
+    function subInt(int n) public { y = y - n; }
+    function divInt(int n) public { y = y / n; }
+    function divNeg(int n) public { y = y / (-n); }
     function neg(int n) public { y = -n; }
+    function negY() public { y = -y; }
+    function toUintNeg(int n) public { x = uint(-n); }
     function under(uint n) public { x = n - 1; }
     function toUint(int n) public { x = uint(n); }
+    function toInt(uint n) public { y = int(n); }
     function locals() public { address a; int i; b = (a == address(0)) && (i == 0); }
   }"
 
-let%test "test_arith_overflow_1" = test_exec_tx c_arith ["0xA:0xC.big(1)"] ["x==4611686018427387903"]
-(* 2 * (2^62 - 1) does not fit in 63 bits: the transaction reverts *)
-let%test "test_arith_overflow_2" = test_exec_tx c_arith ["0xA:0xC.big(1)"; "0xA:0xC.big(2)"] ["x==4611686018427387903"]
+(* the bounds of uint256 and int256 are representable *)
+let%test "test_arith_uint_max" = test_exec_tx c_arith ["0xA:0xC.setMax()"] ["x==" ^ uint_max]
+let%test "test_arith_int_min" = test_exec_tx c_arith ["0xA:0xC.setMin()"] ["y==" ^ int_min]
+(* overflows revert *)
+let%test "test_arith_overflow_add" = test_exec_tx c_arith ["0xA:0xC.setMax()"; "0xA:0xC.add(1)"] ["x==" ^ uint_max]
+let%test "test_arith_overflow_mul" = test_exec_tx c_arith ["0xA:0xC.setMax()"; "0xA:0xC.mul(2)"] ["x==" ^ uint_max]
+let%test "test_arith_overflow_int" = test_exec_tx c_arith ["0xA:0xC.setMaxInt()"; "0xA:0xC.addInt(1)"] ["y==" ^ int_max]
+let%test "test_arith_underflow_int" = test_exec_tx c_arith ["0xA:0xC.setMin()"; "0xA:0xC.subInt(1)"] ["y==" ^ int_min]
+(* int_min / -1 and -int_min do not fit in int256 *)
+let%test "test_arith_div_overflow" = test_exec_tx c_arith ["0xA:0xC.setMin()"; "0xA:0xC.divNeg(1)"] ["y==" ^ int_min]
+let%test "test_arith_neg_overflow" = test_exec_tx c_arith ["0xA:0xC.setMin()"; "0xA:0xC.negY()"] ["y==" ^ int_min]
 let%test "test_arith_neg" = test_exec_tx c_arith ["0xA:0xC.neg(5)"] ["y==-5"]
+(* division rounds towards zero *)
+let%test "test_arith_div" = test_exec_tx c_arith ["0xA:0xC.subInt(7)"; "0xA:0xC.divInt(2)"] ["y==-3"]
 (* uint underflow reverts *)
-let%test "test_arith_underflow" = test_exec_tx c_arith ["0xA:0xC.big(1)"; "0xA:0xC.under(0)"] ["x==4611686018427387903"]
+let%test "test_arith_underflow" = test_exec_tx c_arith ["0xA:0xC.setMax()"; "0xA:0xC.under(0)"] ["x==" ^ uint_max]
+(* conversions between int and uint reinterpret the two's complement representation *)
 let%test "test_arith_uint_of_int" = test_exec_tx c_arith ["0xA:0xC.toUint(3)"] ["x==3"]
+let%test "test_arith_uint_of_neg" = test_exec_tx c_arith ["0xA:0xC.toUintNeg(1)"] ["x==" ^ uint_max]
+let%test "test_arith_int_of_uint" = test_exec_tx c_arith ["0xA:0xC.toInt(" ^ uint_max ^ ")"] ["y==-1"]
+let%test "test_arith_int_of_big_uint" = test_exec_tx c_arith ["0xA:0xC.toInt(" ^ int_max ^ ")"] ["y==" ^ int_max]
 let%test "test_local_defaults" = test_exec_tx c_arith ["0xA:0xC.locals()"] ["b"]
+
+(********************************************************************************
+ termination: transactions that terminate with a return keep their effects;
+ the semantics has no step bound, tools can bound executions (Step_limit)
+ ********************************************************************************)
+
+let c_ret = "contract C {
+    uint x;
+    function f() public returns (uint) { x = 1; return x; }
+    function g(bool b) public returns (uint) { if (b) { uint y; y = 2; x = y; return y; } x = 3; }
+    function h() public returns (uint) { x = 4; uint z; z = this.f(); x = x + z + 1; return x; }
+    function rec() public { x = x + 1; this.rec(); }
+  }"
+
+(* a transaction calling a function that executes return keeps its effects *)
+let%test "test_tx_return_1" = test_exec_tx c_ret ["0xA:0xC.f()"] ["x==1"]
+(* return within a nested block *)
+let%test "test_tx_return_2" = test_exec_tx c_ret ["0xA:0xC.g(true)"] ["x==2"]
+(* no return: the function terminates normally *)
+let%test "test_tx_return_3" = test_exec_tx c_ret ["0xA:0xC.g(false)"] ["x==3"]
+(* return after a nested call that also returns *)
+let%test "test_tx_return_4" = test_exec_tx c_ret ["0xA:0xC.h()"] ["x==3"]
+
+(* a low-level call to a function that executes return keeps its effects *)
+let%test "test_lowcall_return" = test_exec_fun
+  "contract C { uint x; function f() public returns (uint) { x = 7; return 1; } }"
+  "contract D { bool b; constructor() payable { } function g(address a) public { (b, ) = a.call(abi.encodeWithSignature(\"f()\")); } }"
+  ["0xA:0xD.g(\"0xC\")"]
+  [("0xC", "x==7"); ("0xD", "b")]
+
+let st_ret () =
+  init_sysstate
+  |> faucet "0xA" (Z.of_int 100)
+  |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=Z.of_int 0; } c_ret
+
+(* a bounded execution of a terminating transaction has the same outcome as the semantics *)
+let%test "test_bounded_terminating" =
+  let tx = parse_transaction "0xA:0xC.h()" in
+  let st = st_ret () in
+  match exec_tx tx st, exec_tx_with (exec_cmd_bounded 10_000) tx st with
+  | Ok st1, Ok st2 -> (st1.accounts "0xC").storage "x" = Uint (Z.of_int 3) && (st2.accounts "0xC").storage "x" = Uint (Z.of_int 3)
+  | _ -> false
+
+(* infinite recursion: a bounded execution raises Step_limit, which is not a revert *)
+let%test "test_bounded_step_limit" =
+  match exec_tx_with (exec_cmd_bounded 10_000) (parse_transaction "0xA:0xC.rec()") (st_ret ()) with
+  | exception Step_limit -> true
+  | _ -> false

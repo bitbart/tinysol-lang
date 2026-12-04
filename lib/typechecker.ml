@@ -9,8 +9,8 @@ open Prettyprint
 type exprtype = 
   | BoolConstET of bool
   | BoolET
-  | IntConstET of int
-  | RatConstET of Q.t     (* literal whose value is not an integer (or exceeds the range of IntConstET) *)
+  | IntConstET of Z.t     (* integer literal (arbitrary precision) *)
+  | RatConstET of Q.t     (* literal whose value is not an integer *)
   | IntET
   | UintET
   | AddrET of bool
@@ -21,7 +21,7 @@ type exprtype =
 let rec string_of_exprtype = function
   | BoolConstET b   -> "bool " ^ (if b then "true" else "false")
   | BoolET          -> "bool"
-  | IntConstET n    -> "int " ^ string_of_int n
+  | IntConstET n    -> "int_const " ^ Z.to_string n
   | RatConstET q    -> "rational_const " ^ Q.to_string q
   | IntET           -> "int"
   | UintET          -> "uint"
@@ -230,8 +230,9 @@ let subtype t0 t1 = match t1 with
   | BoolConstET _ -> (match t0 with BoolConstET _ -> true | _ -> false) 
   | BoolET -> (match t0 with BoolConstET _ | BoolET -> true | _ -> false) 
   | IntConstET _ -> (match t0 with IntConstET _ -> true | _ -> false)
-  | UintET -> (match t0 with IntConstET n when n>=0 -> true | UintET -> true | _ -> false)
-  | IntET -> (match t0 with IntConstET _ | IntET -> true | _ -> false) (* uint is not convertible to int *)
+  (* as in Solidity, a literal is implicitly convertible to uint256/int256 iff it fits *)
+  | UintET -> (match t0 with IntConstET n -> Word.fits_uint n | UintET -> true | _ -> false)
+  | IntET -> (match t0 with IntConstET n -> Word.fits_int n | IntET -> true | _ -> false) (* uint is not convertible to int *)
   (* address payable is implicitly convertible to address, but not vice versa *)
   | AddrET b1 -> (match t0 with AddrET b0 -> b0 || not b1 | _ -> false)
   | _ -> t0 = t1
@@ -242,12 +243,12 @@ let subtype t0 t1 = match t1 with
    other type, a non-integer literal can only be combined with other literals. *)
 
 let const_q = function
-  | IntConstET n -> Some (Q.of_int n)
+  | IntConstET n -> Some (Q.of_bigint n)
   | RatConstET q -> Some q
   | _ -> None
 
 let exprtype_of_q (q : Q.t) : exprtype =
-  if Z.equal (Q.den q) Z.one && Z.fits_int (Q.num q) then IntConstET (Z.to_int (Q.num q))
+  if Z.equal (Q.den q) Z.one then IntConstET (Q.num q)
   else RatConstET q
 
 (* comparison between literal types. As in Solidity, a non-integer literal
@@ -443,12 +444,13 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
      | err1,err2,err3 -> err1 >>+ err2 >>+ err3)
 
   | IntCast(e) -> (match typecheck_expr f edl vdl e with
-      | Ok(IntConstET _) | Ok(IntET) | Ok(UintET) | Ok(EnumET _) -> Ok(IntET)
+      | Ok(IntConstET n) when Word.fits_int n -> Ok(IntET)
+      | Ok(IntET) | Ok(UintET) | Ok(EnumET _) -> Ok(IntET)
       | Ok(t) -> Error [TypeError (f,e,t,IntET)]
       | err -> err)
 
   | UintCast(e) -> (match typecheck_expr f edl vdl e with
-      | Ok(IntConstET n) when n>=0 -> Ok(IntConstET n) 
+      | Ok(IntConstET n) when Word.fits_uint n -> Ok(IntConstET n) 
       | Ok(IntET) | Ok(UintET) | Ok(EnumET _) -> Ok(UintET)
       | Ok(t) -> Error [TypeError (f,e,t,IntET)]
       | err -> err)
@@ -468,7 +470,7 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
           | Some fdl when can_receive_eth fdl -> Ok(AddrET true)
           | Some _ -> Error [CallError (f, "payable(" ^ string_of_expr e ^ "): contract " ^ c ^ " cannot receive ETH (it has no receive() or payable fallback())")]
           | None -> Error [CallError (f, "contract " ^ c ^ " is not declared")])
-      | Ok(IntConstET 0)  -> Ok(AddrET false)
+      | Ok(IntConstET n) when Z.equal n Z.zero -> Ok(AddrET false)
       | Ok(t)             -> Error [TypeError (f,e,t,IntET)]
       | err               -> err)
 
@@ -485,7 +487,7 @@ let rec typecheck_expr (f : ide) (edl : enum_decl list) vdl = function
   | EnumCast(x,e) -> (match typecheck_expr f edl vdl e with
       (* as in Solidity, a constant must denote one of the options *)
       | Ok(IntConstET n) when (match List.find_opt (fun (Enum(y,_)) -> y = x) edl with
-          | Some (Enum(_,ol)) -> n < 0 || n >= List.length ol
+          | Some (Enum(_,ol)) -> Z.sign n < 0 || Z.geq n (Z.of_int (List.length ol))
           | None -> false) -> Error [TypeError (f,e,IntConstET n,EnumET x)]
       | Ok(IntConstET _) | Ok(UintET) | Ok(IntET) -> Ok(EnumET x)
       | Ok(EnumET y) when x = y -> Ok(EnumET x)
@@ -553,7 +555,7 @@ and typecheck_call (f : ide) (edl : enum_decl list) (vdl : all_var_decls) (e : e
       >>
       (match typecheck_expr f edl vdl e_value with
         | Ok(t) when not (subtype t UintET) -> Error [TypeError (f,e_value,t,UintET)]
-        | Ok(_) when e_value <> IntConst 0 && m <> Payable ->
+        | Ok(_) when e_value <> IntConst Z.zero && m <> Payable ->
             Error [CallError (f, "function " ^ g ^ " is not payable, so it cannot receive ETH")]
         | Ok(_) -> Ok ()
         | res -> typeckeck_result_from_expr_result res)
@@ -778,7 +780,7 @@ and mutability_of_call env e_to g e_value =
       | Some (Proc(_,_,_,_,mg,_)) -> mg
       | _ -> NonPayable)
     | _ -> NonPayable in
-  if e_value <> IntConst 0 then join_mutability mg NonPayable else mg
+  if e_value <> IntConst Z.zero then join_mutability mg NonPayable else mg
 
 and mutability_of_cmd c (env : all_var_decls) = 
   let me e = mutability_of_expr e env and mc c = mutability_of_cmd c env in

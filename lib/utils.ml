@@ -16,7 +16,7 @@ let rec is_val = function
 
 let exprval_of_expr = function
   | BoolConst b   -> (Bool b)
-  | IntConst n when n>=0 -> (Uint n)
+  | IntConst n when Z.sign n >= 0 -> (Uint n)
   | IntConst n    -> (Int n)
   | IntVal n      -> (Int n)
   | UintVal n     -> (Uint n)
@@ -25,8 +25,8 @@ let exprval_of_expr = function
 
 let exprval_of_expr_typechecked (e : expr) (t : base_type)= match e,t with
   | BoolConst b,  BoolBT            -> Bool b
-  | IntConst n,   IntBT             -> Int n
-  | IntConst n,   UintBT when n>=0  -> Uint n
+  | IntConst n,   IntBT  when Word.fits_int n  -> Int n
+  | IntConst n,   UintBT when Word.fits_uint n -> Uint n
   | IntVal n,     IntBT             -> Int n
   | UintVal n,    UintBT            -> Uint n
   | AddrConst s,  AddrBT _          -> Addr s
@@ -39,7 +39,7 @@ let val_type_match (e : expr) (v : exprval) = match e,v with
   | IntVal _,     Int _
   | UintVal _,    Uint _
   | AddrConst _,  Addr _ -> true
-  | IntConst n,   Uint _ when n>=0 -> true
+  | IntConst n,   Uint _ when Z.sign n >= 0 -> true
   | _ -> failwith ("type mismatch")
 
 let int_of_expr e = match e with 
@@ -55,7 +55,7 @@ let bool_of_expr e = match e with
 let addr_of_expr e = match e with 
   | AddrConst a -> a
   | IntConst n 
-  | UintVal n -> "0x" ^ string_of_int n
+  | UintVal n -> "0x" ^ Z.to_string n
   | _ -> failwith "AddrConst was expected"
 
 let expr_of_exprval = function
@@ -483,7 +483,7 @@ let rec q_of_literal (e : expr) : Q.t option =
     | Some qa, Some qb -> Some (op qa qb)
     | _ -> None in
   match e with
-  | IntConst n -> Some (Q.of_int n)
+  | IntConst n -> Some (Q.of_bigint n)
   | Add(a,b) -> bin Q.add a b
   | Sub(a,b) -> bin Q.sub a b
   | Mul(a,b) -> bin Q.mul a b
@@ -544,7 +544,7 @@ let rec fold_literals_expr (e : expr) : expr =
   | None -> match e with
     | IntConst _ -> e
     | _ -> match q_of_literal e with
-      | Some q when is_int q && Z.fits_int (Q.num q) -> IntConst (Z.to_int (Q.num q))
+      | Some q when is_int q -> IntConst (Q.num q)
       | Some _ -> raise (NonIntegerLiteral e)
       | None -> map_subexpr fold_literals_expr e
 

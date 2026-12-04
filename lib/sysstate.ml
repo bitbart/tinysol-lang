@@ -13,7 +13,7 @@ type env = ide -> exprval
 
 (* contract state: persistent contract storage, preserved between calls *)
 type account_state = {
-  balance : int;
+  balance : Z.t;
   storage : ide -> exprval;
   code : contract option;
 }
@@ -35,12 +35,12 @@ type sysstate = {
                                  if a low-level call fails, the state is rolled back to its checkpoint *)
 }
 
-(* execution state of a command *)
+(* execution state of a command. St, Reverted and Returned are final: no step applies to them *)
 type exec_state = 
-  | St of sysstate 
-  | CmdSt of cmd * sysstate
-  | Reverted of string
-  | Returned of exprval list
+  | St of sysstate                      (* terminated normally *)
+  | CmdSt of cmd * sysstate             (* command still to be executed *)
+  | Reverted of string                  (* reverted *)
+  | Returned of exprval list * sysstate (* terminated by a return, with the returned values *)
 
 
 
@@ -83,8 +83,8 @@ let stipend_error what = failwith ("out of gas (transfer forwards only 2300 gas)
 let check_sstore (st : sysstate) (x : ide) : unit =
   if st.stipend <> None then stipend_error ("storage write of " ^ x)
 
-let check_value_transfer (st : sysstate) (a : addr) (value : int) : unit =
-  if st.stipend <> None && value > 0 then stipend_error ("sending ETH to " ^ a)
+let check_value_transfer (st : sysstate) (a : addr) (value : Z.t) : unit =
+  if st.stipend <> None && Z.sign value > 0 then stipend_error ("sending ETH to " ^ a)
 
 let push_callstack (fr : frame) (st : sysstate) : sysstate = 
   { st with callstack = fr :: st.callstack }
@@ -129,9 +129,9 @@ let type_of_var x st = match Option.get (lookup_var x st) with
    | Addr _ -> AddrBT false (* check: dynamic typing? *)
    | _ -> failwith "Maps are not handled by this function"
   
-let lookup_balance (a : addr) (st : sysstate) : int =
+let lookup_balance (a : addr) (st : sysstate) : Z.t =
   try (st.accounts a).balance
-  with _ -> 0
+  with _ -> Z.zero
 
 let lookup_enum_option (st : sysstate) (enum_name : ide) (option_name : ide) : int option = 
   try 
@@ -268,12 +268,12 @@ let bind_fargs_aargs (xl : local_var_decl list) (vl : exprval list) : env =
   else 
   List.fold_left2 
   (fun acc vd v -> match vd.ty , v with 
-    | VarT(IntBT), Int _
-    | VarT(UintBT), Uint _
+    | VarT(IntBT), Int n when Word.fits_int n   -> bind vd.name v acc
+    | VarT(UintBT), Uint n when Word.fits_uint n -> bind vd.name v acc
     | VarT(BoolBT), Bool _ 
     | VarT(AddrBT _), Addr _          -> bind vd.name v acc
-    | VarT(IntBT), Uint n             -> bind vd.name (Int n) acc
-    | VarT(UintBT), Int n when n>=0   -> bind vd.name (Uint n) acc
+    | VarT(IntBT), Uint n when Word.fits_int n  -> bind vd.name (Int n) acc
+    | VarT(UintBT), Int n when Word.fits_uint n -> bind vd.name (Uint n) acc
     | MapT(_),_ -> failwith "Maps cannot be passed as function parameters"
     | _ -> failwith "exec_tx: type mismatch between formal and actual arguments") 
   botenv 

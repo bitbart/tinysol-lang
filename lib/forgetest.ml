@@ -33,11 +33,14 @@ exception Unsupported of string   (* the test uses a feature not supported by ti
 (* address of the test contract in Forge *)
 let test_addr = "0x7fa9385be102ac3eac297483dd6233d62b3e1496"
 
-(* Forge funds the test contract with type(uint96).max wei: we use a large native int *)
-let test_balance = 1 lsl 60
+(* Forge funds the test contract with type(uint96).max wei *)
+let test_balance = Z.pred (Z.shift_left Z.one 96)
 
-(* maximum number of small steps per statement *)
+(* maximum number of small steps per statement of the test contract. This is a limit
+   of the test runner, not of the semantics: when it is exceeded the outcome of the
+   statement is unknown, and the test is reported as failed (inconclusive) *)
 let max_steps = 100_000
+let step_limit_msg = "step limit reached (inconclusive: the execution might not terminate)"
 
 type prank =
   | NoPrank
@@ -139,11 +142,11 @@ let with_frame caller vars st =
 
 let drop_frame st = { st with callstack = [] }
 
-(* evaluates e in a frame whose callee is caller. Exceptions are reverts *)
+(* evaluates e in a frame whose callee is caller. Exceptions are reverts, except Step_limit *)
 let eval_in caller vars st e : exprval * sysstate =
   let rec loop n (e, st) =
     if is_val e then (e, st)
-    else if n = 0 then failwith "out of gas (step limit reached)"
+    else if n = 0 then raise Step_limit
     else loop (n-1) (step_expr (e, st))
   in
   let (v, st') = loop max_steps (fold_literals_expr e, with_frame caller vars st) in
@@ -154,19 +157,19 @@ let eval_list caller vars st el : exprval list * sysstate =
     (fun (acc, st) e -> let (v, st') = eval_in caller vars st e in (acc @ [v], st'))
     ([], st) el
 
-(* executes command c in a frame whose callee is caller. Exceptions are reverts *)
+(* executes command c in a frame whose callee is caller. Exceptions are reverts, except Step_limit *)
 let exec_in caller vars st c : sysstate =
   let rec loop n es = match es with
     | St st' -> st'
     | Reverted m -> failwith m
     | Returned _ -> failwith "unexpected return"
     | CmdSt _ ->
-      if n = 0 then failwith "out of gas (step limit reached)"
+      if n = 0 then raise Step_limit
       else loop (n-1) (step_cmd es)
   in
   drop_frame (loop max_steps (CmdSt(fold_literals_cmd c, with_frame caller vars st)))
 
-let ensure_account a st = if exists_account st a then st else faucet a 0 st
+let ensure_account a st = if exists_account st a then st else faucet a Z.zero st
 
 (* the sender of the calls of a statement performing n calls, and the next prank state *)
 let caller_of ts n = match ts.prank with
@@ -190,7 +193,7 @@ let guarded ts n (k : addr -> sysstate -> 'a * sysstate) : 'a option * tstate =
   | (v, st') ->
     if expecting then raise (Test_failure "call did not revert as expected")
     else (Some v, { ts with st = st' })
-  | exception (Unsupported _ as ex) -> raise ex
+  | exception ((Unsupported _ | Step_limit) as ex) -> raise ex
   | exception ex ->
     if expecting then (None, ts)
     else raise (Test_failure ("revert: " ^ msg_of_exn ex))
@@ -210,7 +213,7 @@ let declare ts x v = match ts.vars with
   | [] -> assert false
 
 let coerce old v = match old, v with
-  | Uint _, Int n when n >= 0 -> Uint n
+  | Uint _, Int n when Z.sign n >= 0 -> Uint n
   | Int _, Uint n -> Int n
   | _ -> v
 
@@ -231,7 +234,7 @@ let check_assert f vl =
   let fail m = raise (Test_failure m) in
   let s = string_of_exprval in
   let num = function Int n | Uint n -> Some n | _ -> None in
-  let eq a b = match num a, num b with Some x, Some y -> x = y | _ -> a = b in
+  let eq a b = match num a, num b with Some x, Some y -> Z.equal x y | _ -> a = b in
   let prefix rest = match rest with [Addr m] -> m ^ ": " | _ -> "" in
   let cmp op neg a b rest = match num a, num b with
     | Some x, Some y ->
@@ -245,10 +248,10 @@ let check_assert f vl =
     if eq a b then fail (prefix rest ^ "assertion failed: " ^ s a ^ " == " ^ s b)
   | ("assertTrue" | "assert"), Bool b :: rest -> if not b then fail (prefix rest ^ "assertion failed")
   | "assertFalse", Bool b :: rest -> if b then fail (prefix rest ^ "assertion failed")
-  | "assertGt", a :: b :: rest -> cmp (>)  "<=" a b rest
-  | "assertGe", a :: b :: rest -> cmp (>=) "<"  a b rest
-  | "assertLt", a :: b :: rest -> cmp (<)  ">=" a b rest
-  | "assertLe", a :: b :: rest -> cmp (<=) ">"  a b rest
+  | "assertGt", a :: b :: rest -> cmp Z.gt  "<=" a b rest
+  | "assertGe", a :: b :: rest -> cmp Z.geq "<"  a b rest
+  | "assertLt", a :: b :: rest -> cmp Z.lt  ">=" a b rest
+  | "assertLe", a :: b :: rest -> cmp Z.leq ">"  a b rest
   | _ -> raise (Unsupported (f ^ " with these arguments"))
 
 let is_assert f = List.mem f
@@ -322,7 +325,7 @@ and eval_rhs ctx ts (r : test_rhs) : exprval option * tstate = match r with
       let (value, st) = eval_in caller ts.vars st v in
       let (argv, st) = eval_list caller ts.vars st args in
       let tx = { txsender = caller; txto = a; txfun = "constructor"; txargs = Addr src :: argv; txvalue = int_of_val value } in
-      match exec_tx max_steps tx st with
+      match exec_tx_with (exec_cmd_bounded max_steps) tx st with
       | Ok st' -> (Addr a, st')
       | Error m -> failwith m)
 
@@ -337,7 +340,7 @@ and cheatcode ctx ts f args =
   | "startPrank", [Addr a] -> { ts with prank = PrankPersistent a; st = ensure_account a ts.st }
   | "stopPrank", [] -> { ts with prank = NoPrank }
   | "expectRevert", [] -> { ts with expect_revert = true }
-  | "roll", [n] -> { ts with st = { ts.st with blocknum = int_of_val n } }
+  | "roll", [n] -> { ts with st = { ts.st with blocknum = Z.to_int (int_of_val n) } }
   | "label", _ -> ts
   | _ -> raise (Unsupported ("cheatcode vm." ^ f ^ " with these arguments"))
 
@@ -370,6 +373,7 @@ let run_test ctx members (body : test_stmt list) : (unit, string) result =
   with
   | Test_failure m -> Error m
   | Unsupported m -> Error ("unsupported by tinysol: " ^ m)
+  | Step_limit -> Error step_limit_msg
   | ex -> Error (msg_of_exn ex)
 
 

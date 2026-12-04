@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity >= 0.8.2;
 
-// Arithmetic on int and uint, and conversions between them.
-// As in Solidity >= 0.8, arithmetic is checked: an underflow of uint reverts.
+// Arithmetic on int (int256) and uint (uint256), and conversions between them.
+// As in Solidity >= 0.8, arithmetic is checked: an operation reverts when its result
+// does not fit in its type. Conversions between int and uint never revert.
 contract Arithmetic {
     int public si;
     uint public ui;
@@ -11,6 +12,7 @@ contract Arithmetic {
     function sub(int a, int b) public pure returns (int) { return a - b; }
     function mul(int a, int b) public pure returns (int) { return a * b; }
     function neg(int a) public pure returns (int) { return -a; }
+    function div(int a, int b) public pure returns (int) { return a / b; }
 
     function uadd(uint a, uint b) public pure returns (uint) { return a + b; }
     function usub(uint a, uint b) public pure returns (uint) { return a - b; }
@@ -19,7 +21,7 @@ contract Arithmetic {
     // precedence and associativity
     function prec(int a, int b, int c) public pure returns (int) { return a - b - c * a + b * c / 2; }
 
-    // uint -> int and int -> uint conversions (in range)
+    // uint -> int and int -> uint conversions
     function toInt(uint a) public pure returns (int) { return int(a); }
     function toUint(int a) public pure returns (uint) { return uint(a); }
 

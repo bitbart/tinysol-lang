@@ -10,10 +10,13 @@ let normalize_addr (a : string) : string =
   let i = strip 0 in
   "0x" ^ String.sub digits i (String.length digits - i)
 
-(* integer literals are OCaml native integers (63 bits) *)
-let int_lit (n : string) : int = match int_of_string_opt n with
+(* integer literals have arbitrary precision *)
+let int_lit (n : string) : Z.t = Z.of_string n
+
+(* integer literals denoting small numbers (e.g., block numbers) *)
+let small_int_lit (n : string) : int = match int_of_string_opt n with
   | Some i -> i
-  | None -> failwith ("integer literal " ^ n ^ " does not fit in 63 bits")
+  | None -> failwith ("integer literal " ^ n ^ " is too large")
 
 (* the branches of if are not wrapped in a block (blockify adds the needed blocks) *)
 let unblock = function Block([], c) -> c | c -> c
@@ -207,7 +210,7 @@ calldata:
 
 opt_weivalue:
   | LBRACE; VALUE; COLON; e_value = expr; RBRACE; { e_value }
-  | { IntConst 0 }
+  | { IntConst Z.zero }
 
 expr:
   | n = CONST { IntConst(int_lit n) }
@@ -225,7 +228,7 @@ expr:
   | BLOCKNUM { BlockNum }
   | NOT; e=expr { Not e }
   /* -e is (-1)*e: as in Solidity, it is only defined for signed integers */
-  | MINUS; e=expr %prec UMINUS { Mul(IntConst (-1), e) }
+  | MINUS; e=expr %prec UMINUS { Mul(IntConst Z.minus_one, e) }
   | e1=expr; AND; e2=expr { And(e1,e2) }
   | e1=expr; OR; e2=expr { Or(e1,e2) }
   | e1=expr; PLUS; e2=expr { Add(e1,e2) }
@@ -402,7 +405,7 @@ formal_arg:
 
 opt_weivalue_tx:
   | LBRACE; VALUE; COLON; n = CONST; RBRACE; { int_lit n }
-  | { 0 }
+  | { Z.zero }
 
 transaction:
   | s = ADDRLIT; COLON; c = ADDRLIT; v = opt_weivalue_tx; LPAREN; al = actual_args; RPAREN 
@@ -435,7 +438,7 @@ cli_cmd:
   | ASSERT; a = ADDRLIT; e = expr; EOF; { Assert(a,e) }
   | ASSERT; LASTREVERTED { LastReverted }
   | ASSERT; NOT; LASTREVERTED { NotLastReverted }
-  | BLOCKNUM; TAKES; n = CONST; { SetBlockNum(int_lit n) }
+  | BLOCKNUM; TAKES; n = CONST; { SetBlockNum(small_int_lit n) }
 ;
 
 /******************************************************************************/

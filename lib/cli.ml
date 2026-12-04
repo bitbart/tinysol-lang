@@ -10,7 +10,7 @@ open Main
 open Prettyprint
 
 let string_of_cli_cmd = function 
-  | Faucet(a,n) -> "faucet " ^ a ^ " " ^ string_of_int n
+  | Faucet(a,n) -> "faucet " ^ a ^ " " ^ Z.to_string n
   | Deploy(tx,contract_name,filename) -> "deploy " ^ string_of_transaction tx ^ " " ^ contract_name ^ " " ^ filename
   | CallFun tx -> string_of_transaction tx
   | Revert tx -> "revert " ^ string_of_transaction tx
@@ -41,11 +41,11 @@ let exec_cli_cmd (cc : cli_cmd) (lastReverted : bool) (st : sysstate) : sysstate
   | Deploy(tx,contract_name,filename) -> 
       let src = read_contract_in_file contract_name filename 
       in st |> deploy_contract tx src
-  | CallFun tx -> st |> exec_tx 1000 tx |> fun res -> (match res with
+  | CallFun tx -> st |> exec_tx tx |> fun res -> (match res with
       | Ok st -> st
       | Error msg -> failwith msg)
   | Revert tx -> 
-      st |> exec_tx 1000 tx |> fun res -> (match res with  
+      st |> exec_tx tx |> fun res -> (match res with  
         | Ok _ -> failwith ("revert violation: transaction " ^ string_of_transaction tx ^ " should revert") 
         | Error _ -> st)
   | Assert(a,e) -> 

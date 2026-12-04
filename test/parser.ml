@@ -17,23 +17,23 @@ let%test "test_parse_cmd_1" = test_parse_cmd
 
 let%test "test_parse_cmd_2" = test_parse_cmd
   "x=51;"
-  (Assign("x",IntConst 51))  
+  (Assign("x",IntConst (Z.of_int 51)))  
 
 let%test "test_parse_cmd_3" = test_parse_cmd
   "{ int x; x=51; }" 
-  (Block([{ ty=VarT(IntBT); name="x"; }],Assign("x",IntConst 51)))  
+  (Block([{ ty=VarT(IntBT); name="x"; }],Assign("x",IntConst (Z.of_int 51))))  
 
 let%test "test_parse_cmd_4" = test_parse_cmd
   "{ int x; x=51; x=x+1; }"
-  (Block([{ ty=VarT(IntBT); name="x"}],Seq(Assign("x",IntConst 51),Assign("x",Add(Var "x",IntConst 1)))))  
+  (Block([{ ty=VarT(IntBT); name="x"}],Seq(Assign("x",IntConst (Z.of_int 51)),Assign("x",Add(Var "x",IntConst (Z.of_int 1))))))  
 
 let%test "test_parse_cmd_5" = test_parse_cmd
   "{ int x; x=51; x=x+1; skip; }" 
   (Block([{ ty=VarT(IntBT); name="x"}],
     Seq(
-      Assign("x",IntConst 51),
+      Assign("x",IntConst (Z.of_int 51)),
       Seq(
-        Assign("x",Add(Var "x",IntConst 1)),
+        Assign("x",Add(Var "x",IntConst (Z.of_int 1))),
         Skip
       )
     )))
@@ -41,47 +41,47 @@ let%test "test_parse_cmd_5" = test_parse_cmd
 let%test "test_parse_cmd_6" = test_parse_cmd
   "{ uint x; mapping (uint => int) m; x = m[x+1]; }"
   (Block ([{ ty=VarT(UintBT); name="x" }; { ty=MapT (UintBT, IntBT); name="m" }],
-  Assign ("x", MapR (Var "m", Add (Var "x", IntConst 1)))))
+  Assign ("x", MapR (Var "m", Add (Var "x", IntConst (Z.of_int 1))))))
 
 let%test "test_parse_cmd_7" = test_parse_cmd
   "{ mapping (uint => uint) m; m[0] = m[0]+1; }"
   (Block ([{ ty = MapT (UintBT, UintBT); name="m" }],
- MapW ("m", IntConst 0, Add (MapR (Var "m", IntConst 0), IntConst 1))))
+ MapW ("m", IntConst (Z.of_int 0), Add (MapR (Var "m", IntConst (Z.of_int 0)), IntConst (Z.of_int 1)))))
 
 let%test "test_parse_cmd_8" = test_parse_cmd
   "{ mapping (uint => uint) m; m[m[0]] = m[m[1]+2]+3; }"
   (Block ([{ ty=MapT (UintBT, UintBT); name="m" }],
- MapW ("m", MapR (Var "m", IntConst 0),
-  Add (MapR (Var "m", Add (MapR (Var "m", IntConst 1), IntConst 2)),
-   IntConst 3))))
+ MapW ("m", MapR (Var "m", IntConst (Z.of_int 0)),
+  Add (MapR (Var "m", Add (MapR (Var "m", IntConst (Z.of_int 1)), IntConst (Z.of_int 2))),
+   IntConst (Z.of_int 3)))))
 
 let%test "test_parse_cmd_9" = test_parse_cmd
   "x = (true)?1:0;"
-  (Assign ("x", IfE (BoolConst true, IntConst 1, IntConst 0)))
+  (Assign ("x", IfE (BoolConst true, IntConst (Z.of_int 1), IntConst (Z.of_int 0))))
 
 let%test "test_parse_cmd_10" = test_parse_cmd
   "x = (true)?(false)?0:1:2;"
-  (Assign ("x", IfE (BoolConst true, IfE (BoolConst false, IntConst 0, IntConst 1), IntConst 2)))
+  (Assign ("x", IfE (BoolConst true, IfE (BoolConst false, IntConst (Z.of_int 0), IntConst (Z.of_int 1)), IntConst (Z.of_int 2))))
 
 let%test "test_parse_cmd_11" = test_parse_cmd
   "x = (true)?0:(false)?0:1;"
-  (Assign ("x", IfE (BoolConst true, IntConst 0, IfE (BoolConst false, IntConst 0, IntConst 1))))
+  (Assign ("x", IfE (BoolConst true, IntConst (Z.of_int 0), IfE (BoolConst false, IntConst (Z.of_int 0), IntConst (Z.of_int 1)))))
 
 let%test "test_parse_cmd_12" = test_parse_cmd
   "x = x / 2;" 
-  (Assign ("x", Div(Var "x", IntConst 2)))
+  (Assign ("x", Div(Var "x", IntConst (Z.of_int 2))))
 
 let%test "test_parse_cmd_13" = test_parse_cmd
   "x = 100 / 2 * 5;" 
-  (Assign ("x", Mul(Div(IntConst 100, IntConst 2), IntConst 5)))
+  (Assign ("x", Mul(Div(IntConst (Z.of_int 100), IntConst (Z.of_int 2)), IntConst (Z.of_int 5))))
 
 let%test "test_parse_cmd_14" = test_parse_cmd
   "x = 100 / 2 / 5;" 
-  (Assign ("x", Div(Div(IntConst 100, IntConst 2), IntConst 5)))
+  (Assign ("x", Div(Div(IntConst (Z.of_int 100), IntConst (Z.of_int 2)), IntConst (Z.of_int 5))))
 
 let%test "test_parse_cmd_15" = test_parse_cmd
   "x = 100 * 2 / 5;" 
-  (Assign ("x", Div(Mul(IntConst 100, IntConst 2), IntConst 5)))
+  (Assign ("x", Div(Mul(IntConst (Z.of_int 100), IntConst (Z.of_int 2)), IntConst (Z.of_int 5))))
 
 let%test "test_parse_contract_1" = try 
   let _ = parse_contract
@@ -351,42 +351,42 @@ let%test "test_parse_funcall_14" = test_parse
 
 let%test "test_parse_if_1" = test_parse_cmd
   "if (b) x = 1; y = 2;"
-  (Seq(If(Var "b", Assign("x",IntConst 1), Skip), Assign("y",IntConst 2)))
+  (Seq(If(Var "b", Assign("x",IntConst (Z.of_int 1)), Skip), Assign("y",IntConst (Z.of_int 2))))
 
 let%test "test_parse_if_2" = test_parse_cmd
   "if (b) { x = 1; } y = 2;"
-  (Seq(If(Var "b", Assign("x",IntConst 1), Skip), Assign("y",IntConst 2)))
+  (Seq(If(Var "b", Assign("x",IntConst (Z.of_int 1)), Skip), Assign("y",IntConst (Z.of_int 2))))
 
 let%test "test_parse_if_3" = test_parse_cmd
   "if (b) x = 1; else if (c) x = 2; else x = 3;"
-  (If(Var "b", Assign("x",IntConst 1), If(Var "c", Assign("x",IntConst 2), Assign("x",IntConst 3))))
+  (If(Var "b", Assign("x",IntConst (Z.of_int 1)), If(Var "c", Assign("x",IntConst (Z.of_int 2)), Assign("x",IntConst (Z.of_int 3)))))
 
 let%test "test_parse_if_4" = test_parse_cmd
   "if (b) if (c) x = 1; else x = 2;"
-  (If(Var "b", If(Var "c", Assign("x",IntConst 1), Assign("x",IntConst 2)), Skip))
+  (If(Var "b", If(Var "c", Assign("x",IntConst (Z.of_int 1)), Assign("x",IntConst (Z.of_int 2))), Skip))
 
 let%test "test_parse_if_5" = test_parse_cmd
   "if (b) { } else { x = 1; y = 2; }"
-  (If(Var "b", Skip, Seq(Assign("x",IntConst 1), Assign("y",IntConst 2))))
+  (If(Var "b", Skip, Seq(Assign("x",IntConst (Z.of_int 1)), Assign("y",IntConst (Z.of_int 2)))))
 
 let%test "test_parse_if_6" = test_parse_cmd
   "if (b) return 0; x = 1; return 2;"
-  (Seq(If(Var "b", Return [IntConst 0], Skip), Seq(Assign("x",IntConst 1), Return [IntConst 2])))
+  (Seq(If(Var "b", Return [IntConst (Z.of_int 0)], Skip), Seq(Assign("x",IntConst (Z.of_int 1)), Return [IntConst (Z.of_int 2)])))
 
 (* low-level calls and fallback *)
 
 let%test "test_parse_lowcall_1" = test_parse_cmd
   "(bool b, ) = a.call{value: 2}(abi.encodeWithSignature(\"f(uint256)\", 51));"
   (Block([{ ty = VarT(BoolBT); name = "b" }],
-    Decons([Some "b"; None], LowCall(Var "a", IntConst 2, Some "f(uint256)", [IntConst 51]))))
+    Decons([Some "b"; None], LowCall(Var "a", IntConst (Z.of_int 2), Some "f(uint256)", [IntConst (Z.of_int 51)]))))
 
 let%test "test_parse_lowcall_2" = test_parse_cmd
   "(b, ) = a.call(\"\");"
-  (Decons([Some "b"; None], LowCall(Var "a", IntConst 0, None, [])))
+  (Decons([Some "b"; None], LowCall(Var "a", IntConst (Z.of_int 0), None, [])))
 
 let%test "test_parse_lowcall_3" = test_parse_cmd
   "(b, ) = a.call(abi.encodeWithSignature(\"g(int256,bool)\", x + 1, true));"
-  (Decons([Some "b"; None], LowCall(Var "a", IntConst 0, Some "g(int256,bool)", [Add(Var "x", IntConst 1); BoolConst true])))
+  (Decons([Some "b"; None], LowCall(Var "a", IntConst (Z.of_int 0), Some "g(int256,bool)", [Add(Var "x", IntConst (Z.of_int 1)); BoolConst true])))
 
 let%test "test_parse_lowcall_4" = test_parse
   "contract C {
@@ -419,13 +419,13 @@ let%test "test_parse_modifier_1" =
     "contract C { uint x; modifier m(uint v) { require(v > 0); _; } function f(uint n) public m(n) { x = n; } }" "f"
   = Block([], Seq(Decl { ty = VarT(UintBT); name = "m$0$v" },
                Seq(Assign("m$0$v", Var "n"),
-                   Seq(Req(Gt(Var "m$0$v", IntConst 0)), Block([], Assign("x", Var "n"))))))
+                   Seq(Req(Gt(Var "m$0$v", IntConst (Z.of_int 0))), Block([], Assign("x", Var "n"))))))
 
 (* without parameters; modifiers are applied from left to right *)
 let%test "test_parse_modifier_2" =
   fun_body
     "contract C { uint x; modifier a { x = 1; _; } modifier b() { _; x = 2; } function f() public a b() { x = 3; } }" "f"
-  = Seq(Assign("x", IntConst 1), Seq(Block([], Assign("x", IntConst 3)), Assign("x", IntConst 2)))
+  = Seq(Assign("x", IntConst (Z.of_int 1)), Seq(Block([], Assign("x", IntConst (Z.of_int 3))), Assign("x", IntConst (Z.of_int 2))))
 
 (* modifiers can be declared after their use, and state variables after functions *)
 let%test "test_parse_modifier_3" = test_parse
@@ -494,21 +494,21 @@ let%test "test_parse_modifier_15" = test_parse
 
 let%test "test_parse_decons_1" = test_parse_cmd
   "(y, z) = this.f();"
-  (Decons([Some "y"; Some "z"], FunCall(This, "f", IntConst 0, [])))
+  (Decons([Some "y"; Some "z"], FunCall(This, "f", IntConst (Z.of_int 0), [])))
 
 let%test "test_parse_decons_2" = test_parse_cmd
   "(, z, ) = c.f(1);"
-  (Decons([None; Some "z"; None], FunCall(Var "c", "f", IntConst 0, [IntConst 1])))
+  (Decons([None; Some "z"; None], FunCall(Var "c", "f", IntConst (Z.of_int 0), [IntConst (Z.of_int 1)])))
 
 let%test "test_parse_decons_3" = test_parse_cmd
   "(int y, bool z) = this.f();"
   (Block([{ ty = VarT(IntBT); name = "y" }; { ty = VarT(BoolBT); name = "z" }],
-    Decons([Some "y"; Some "z"], FunCall(This, "f", IntConst 0, []))))
+    Decons([Some "y"; Some "z"], FunCall(This, "f", IntConst (Z.of_int 0), []))))
 
 let%test "test_parse_decons_4" = test_parse_cmd
   "(, uint z) = this.f();"
   (Block([{ ty = VarT(UintBT); name = "z" }],
-    Decons([None; Some "z"], FunCall(This, "f", IntConst 0, []))))
+    Decons([None; Some "z"], FunCall(This, "f", IntConst (Z.of_int 0), []))))
 
 (* declarations and assignments cannot be mixed *)
 let%test "test_parse_decons_5" =

@@ -69,7 +69,14 @@ the tests that diverge because of these differences are listed in
   (e.g., two storage reads, or a call to a contract not yet accessed in the transaction).
 - Low-level calls forward all the gas, as in Solidity. The option `{gas: n}`, the 63/64 rule and
   the call depth limit (1024) are not modelled.
-- A transaction that exceeds the step bound of the interpreter is reverted.
+- The semantics has no bound on the number of steps, i.e. gas is unbounded. Since TinySol has no
+  loops, an execution can only diverge through calls (e.g., infinite recursion or reentrancy); a
+  diverging transaction has no outcome, while in the EVM it runs out of gas and reverts. Hence gas
+  never makes TinySol reject an execution that succeeds in the EVM: as far as gas is concerned,
+  properties of the form "if a transaction succeeds, then ..." carry over to the EVM (the other
+  differences listed here must be considered separately).
+- The test runner (`tinysol test`) stops each statement of a test after 100,000 steps, reporting
+  the test as failed with the message `step limit reached (inconclusive ...)`, not as a revert.
 
 ### Low-level calls and fallback
 
@@ -161,11 +168,12 @@ follow).
 
 ### Other differences
 
-- integers are OCaml native integers (63 bits). As in Solidity, arithmetic is checked: an operation
-  reverts when its result does not fit in 63 bits (Solidity reverts beyond 256 bits), and a `uint`
-  cannot become negative. Converting a negative `int` to `uint` reverts (Solidity gives 2^256 + n).
-  So, when TinySol does not revert, the result coincides with that of Solidity. Integer literals in
-  the source must fit in 63 bits (but literal expressions are evaluated with arbitrary precision);
+- the only integer types are `uint` and `int`, i.e. `uint256` and `int256` (smaller types such as
+  `uint8` are not supported). Their semantics is that of Solidity (represented with arbitrary-precision
+  integers): arithmetic is checked (an operation reverts when its result does not fit in its type),
+  division rounds towards zero, and conversions between `int` and `uint` reinterpret the two's
+  complement representation (e.g., `uint(int(-1))` is 2^256 - 1). Literal expressions are evaluated
+  with arbitrary precision, and a literal is convertible to `uint`/`int` only if it fits;
 - initializers of state variables (including `constant` and `immutable` ones) must be nonnegative
   literals: Solidity also admits expressions (e.g., `int constant M = N + 1;`). As in Solidity, `constant`
   variables must be initialized and can never be assigned, while `immutable` variables can only
@@ -298,7 +306,7 @@ scripts/conformance.sh regression            # only the tests in a directory (or
 TEST                                                         FORGE    TINYSOL  VERDICT
 contracts/Bank.t.sol:BankTest::test_deposit                  PASS     PASS     ok
 ...
-163 ok, 0 mismatches, 0 failing on both sides, 4 known divergences
+175 ok, 0 mismatches, 0 failing on both sides, 2 known divergences
 ```
 A `MISMATCH` means that tinysol and Solidity disagree on that test.
 The script exits with a non-zero status unless every test passes on both sides.
@@ -336,8 +344,6 @@ Limitations:
 - avoid addresses `0x1`–`0x11` (EVM precompiles): use `makeAddr`;
 - low-level calls cannot be performed by the test contract (they can be performed by the tested contracts),
   nor can it destructure multiple return values;
-- tinysol integers are OCaml native integers (63 bits), so large values (e.g. Forge's default
-  balance of the test contract) are not modelled exactly;
 - see also [Differences from Solidity](#differences-from-solidity).
 
 ### Known divergences
@@ -366,7 +372,7 @@ scripts/typecheck_conformance.sh        # add -v to see the error messages
 FILE                                               EXPECT   SOLC     TINYSOL  VERDICT
 asg_addr_to_payable.sol                            reject   reject   reject   ok
 ...
-123 ok, 0 mismatches, 11 known divergences
+142 ok, 0 mismatches, 10 known divergences
 ```
 
 ### Legacy unit tests

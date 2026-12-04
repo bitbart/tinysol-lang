@@ -80,7 +80,7 @@ let add_space w = if w="" then "" else w ^ " "
 let string_of_exprval = function
     Bool b -> string_of_bool b
   | Int n
-  | Uint n -> string_of_int n
+  | Uint n -> Z.to_string n
   | Addr s -> s
   | Map _  -> "<map>" (* do not expand map *) 
 
@@ -115,7 +115,7 @@ let rec string_of_expr = function
   | BoolConst b -> if b then "true" else "false"
   | IntConst n 
   | IntVal n
-  | UintVal n -> string_of_int n
+  | UintVal n -> Z.to_string n
   | AddrConst a -> "\"" ^ a ^ "\""
   | This -> "this"
   | BlockNum -> "block.num"
@@ -145,7 +145,7 @@ let rec string_of_expr = function
   | EnumCast(x,e) -> x ^ "(" ^ string_of_expr e ^ ")"
   | ContractCast(x,e) -> x ^ "(" ^ string_of_expr e ^ ")"
   | FunCall(e_to,f,e_value,e_args) -> string_of_expr e_to ^ "." ^ f ^ 
-    (if e_value = IntConst 0 then "" else "{value:" ^ string_of_expr e_value ^ "}") ^
+    (if e_value = IntConst Z.zero then "" else "{value:" ^ string_of_expr e_value ^ "}") ^
     "(" ^ (List.fold_left (fun acc ea -> acc ^ (if acc="" then "" else ",") ^ string_of_expr ea) "" e_args) ^ ")"
   | ExecFunCall(c) -> "<" 
     ^ string_of_cmd c 
@@ -187,7 +187,7 @@ and string_of_cmd = function
     ^ string_of_cmd c 
     ^ "}"
   | ProcCall(e_to,f,e_value,e_args) -> string_of_expr e_to ^ "." ^ f ^ 
-    (if e_value = IntConst 0 then "" else "{value:" ^ string_of_expr e_value ^ "}") ^
+    (if e_value = IntConst Z.zero then "" else "{value:" ^ string_of_expr e_value ^ "}") ^
     "(" ^ (List.fold_left (fun acc ea -> acc ^ (if acc="" then "" else ",") ^ string_of_expr ea) "" e_args) ^ ")"
   | ExecProcCall(c) -> "{" 
     ^ string_of_cmd c 
@@ -286,7 +286,7 @@ let string_of_storage (stg : ide -> exprval) (xl : ide list) =
 
 let string_of_account_state accst =
   "{ " ^
-  "balance=" ^ string_of_int accst.balance ^ "; " ^
+  "balance=" ^ Z.to_string accst.balance ^ "; " ^
   (match accst.code with 
   | None -> ""
   | Some src -> string_of_storage accst.storage (vars_of_contract src)) ^
@@ -319,7 +319,7 @@ let string_of_sysstate (evl : ide list) (st : sysstate) =
 let string_of_execstate evl = function
   | St st -> string_of_sysstate evl st
   | Reverted msg -> "revert: " ^ msg
-  | Returned vl -> "returned " ^ string_of_exprval_list vl
+  | Returned (vl, _) -> "returned " ^ string_of_exprval_list vl
   | CmdSt (c,st) -> 
       "cmd: " ^ (string_of_cmd c) ^ "\n" ^ 
       (string_of_sysstate evl st) 
@@ -328,7 +328,7 @@ let string_of_trace stl = match stl with
   [] -> ""
 | St _::_ -> ""
 | Reverted msg :: _ -> "revert " ^ msg
-| Returned vl :: _ -> "returned " ^ string_of_exprval_list vl 
+| Returned (vl, _) :: _ -> "returned " ^ string_of_exprval_list vl 
 | CmdSt (c,_)::_ -> let evl = vars_of_cmd c in  
   let rec helper stl = (match stl with
     [] -> ""
@@ -338,5 +338,5 @@ in helper stl
 
 let string_of_transaction tx =
   tx.txsender ^ ":" ^ tx.txto ^ "." ^ tx.txfun ^
-  "{value: " ^ (string_of_int tx.txvalue) ^ "}" ^ 
+  "{value: " ^ (Z.to_string tx.txvalue) ^ "}" ^ 
   "(" ^ string_of_args tx.txargs ^ ")" 
