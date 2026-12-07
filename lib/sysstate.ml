@@ -165,6 +165,10 @@ let exists_account (st : sysstate) (a : addr) : bool =
   try let _ = st.accounts a in true
   with _ -> false
 
+(* an account with code, i.e. a deployed contract *)
+let has_code (st : sysstate) (a : addr) : bool =
+  exists_account st a && (st.accounts a).code <> None
+
 let exists_ide_in_storage (cs : account_state) (x : ide) : bool = 
   try let _ = cs.storage x in true
   with _ -> false

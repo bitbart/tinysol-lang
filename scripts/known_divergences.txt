@@ -4,10 +4,13 @@
 # These tests are reported as "known" by scripts/conformance.sh, and do not
 # make it fail. A listed test that no longer diverges is reported as "stale".
 
-# receive() called by transfer: tinysol does not count gas. The abstract
-# semantics allows receive() to run out of gas at any point, but the
-# interpreter never takes this choice, while the EVM does when the cost
-# exceeds the 2300 gas stipend.
+# receive() called by transfer: tinysol does not count gas. The semantics
+# (docs/semantics.md, section 1) allows receive() to run out of gas at any
+# point, so the EVM outcome is allowed by the semantics. The interpreter never
+# takes this choice, while the EVM does when the cost exceeds the 2300 gas
+# stipend. These are divergences from the interpreter, not from the semantics.
 regression/Transfer.t.sol:TransferTest::test_two_reads      # two cold storage reads exceed 2300 gas
 regression/Transfer.t.sol:TransferTest::test_cold_balance   # storage read + cold BALANCE exceed 2300 gas
 
+contracts/bank/versions/Bank_transfer.t.sol:BankTransferTest::test_frozen_two_reads   # receive() with two cold storage reads exceeds 2300 gas
+contracts/bank/versions/Bank_call_noreq_gas.t.sol:BankCallNoreqGasTest::test_grief_out_of_gas   # low-level call runs out of gas (63/64 rule): the interpreter never takes this choice

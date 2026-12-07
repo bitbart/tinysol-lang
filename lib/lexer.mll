@@ -54,6 +54,7 @@ rule read_token =
   | "is" { IS }
   | "skip" { SKIP }
   | "transfer" { TRANSFER }
+  | "selfdestruct" { SELFDESTRUCT }
   | "="  { TAKES }
   | "+="  { ADDTAKES }
   | "-="  { SUBTAKES }

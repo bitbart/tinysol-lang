@@ -121,6 +121,7 @@ and map_vars_cmd (r : ide -> ide) (c : cmd) : cmd =
   | Seq(c1,c2) -> Seq(mc c1, mc c2)
   | If(e,c1,c2) -> If(me e, mc c1, mc c2)
   | Send(e1,e2) -> Send(me e1, me e2)
+  | SelfDestruct(e) -> SelfDestruct(me e)
   | Req e -> Req (me e)
   | Block(vdl,c1) -> Block(List.map rd vdl, mc c1)
   | ExecBlock c1 -> ExecBlock (mc c1)

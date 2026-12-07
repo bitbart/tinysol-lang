@@ -1628,3 +1628,31 @@ let%test "test_bounded_step_limit" =
   match exec_tx_with (exec_cmd_bounded 10_000) (parse_transaction "0xA:0xC.rec()") (st_ret ()) with
   | exception Step_limit -> true
   | _ -> false
+
+(******************************************************************************)
+(*         Deployment at an address that already holds ETH (no code)           *)
+(******************************************************************************)
+
+let c_prefunded = "contract C {
+    uint b;
+    constructor() payable { b = address(this).balance; }
+  }"
+
+(* the contract keeps the balance of the account, which the constructor observes *)
+let%test "test_deploy_prefunded" =
+  let st = init_sysstate
+    |> faucet "0xA" (Z.of_int 100)
+    |> faucet "0xC" (Z.of_int 50)
+    |> deploy_contract { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=Z.of_int 10; } c_prefunded in
+  (st.accounts "0xC").code <> None
+  && (st.accounts "0xC").balance = Z.of_int 60
+  && (st.accounts "0xC").storage "b" = Uint (Z.of_int 60)
+  && (st.accounts "0xA").balance = Z.of_int 90
+
+(* an address that already holds a contract cannot be deployed again *)
+let%test "test_deploy_twice" =
+  let tx = { txsender="0xA"; txto="0xC"; txfun="constructor"; txargs=[]; txvalue=Z.of_int 0; } in
+  let st = init_sysstate |> faucet "0xA" (Z.of_int 100) |> deploy_contract tx c_prefunded in
+  match deploy_contract tx c_prefunded st with
+  | exception Failure _ -> true
+  | _ -> false

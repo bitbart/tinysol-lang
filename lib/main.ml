@@ -71,6 +71,17 @@ let default_var_value = function
 (* checked arithmetic. As in Solidity (>= 0.8), an operation reverts when its
    result does not fit in its type (uint256 or int256). Operations between
    literals are exact (literal expressions are folded before execution) *)
+(* A high-level call reverts when the callee returns fewer values than it
+   declares: this happens when the callee executes selfdestruct, which ends the
+   frame with no returned data. As in Solidity, this also applies to calls whose
+   results are discarded (ProcCall). The frame of the callee is on top of st *)
+let returned_too_few (vl : exprval list) (st : sysstate) : bool =
+  match (List.hd st.callstack).callee_fun with
+  | Proc(_,_,_,_,_,ret) -> List.length vl < List.length ret
+  | Constr _ -> false
+
+let returned_too_few_msg = "the callee returned fewer values than declared (selfdestruct)"
+
 let overflow () = failwith "arithmetic overflow"
 let check_uint r =
   if Z.sign r < 0 then failwith "arithmetic underflow (negative uint)"
@@ -415,6 +426,7 @@ let rec step_expr (e,st) = match e with
   | ExecFunCall(c) -> (match step_cmd (CmdSt(c,st)) with
     | St _ -> failwith "function terminated without return"
     | Reverted s -> failwith s
+    | Returned (vl, st1) when returned_too_few vl st1 -> failwith returned_too_few_msg
     | Returned (vl, st1) -> (match vl with
       | [v] -> (expr_of_exprval v, pop_frame st1)
       (* zero or multiple return values: a tuple, which can only be deconstructed *)
@@ -541,6 +553,35 @@ and step_cmd = function
           let rcv_state = { balance = amt; storage = botenv; code = None; } in
           St { st with accounts = st.accounts |> bind rcv rcv_state |> bind from from_state; active = rcv::st.active }
 
+    (* selfdestruct(e), as in the EVM since Cancun (EIP-6780): the whole balance
+       of the contract is sent to e, without executing the code of e, and the
+       call frame ends (with no returned values). The contract is not deleted:
+       in tinysol, a contract is never created in the same transaction in
+       which it self-destructs (selfdestruct is not allowed in constructors).
+       Hence, if e is the contract itself, the balance does not change *)
+    | SelfDestruct(e) when is_val e ->
+      if leq_mutability (get_mutability st) View then
+        failwith "Cannot selfdestruct in pure or view function"
+      else if st.stipend <> None then
+        (* SELFDESTRUCT costs at least 5000 gas *)
+        stipend_error "selfdestruct"
+      else
+        let self = (List.hd st.callstack).callee in
+        let ben = addr_of_expr e in
+        if ben = self then Returned ([], st) else
+        let amt = lookup_balance self st in
+        let self_state = { (st.accounts self) with balance = Z.zero } in
+        let accounts = st.accounts |> bind self self_state in
+        if exists_account st ben then
+          let ben_state = { (st.accounts ben) with balance = Z.add (st.accounts ben).balance amt } in
+          Returned ([], { st with accounts = accounts |> bind ben ben_state })
+        else
+          let ben_state = { balance = amt; storage = botenv; code = None } in
+          Returned ([], { st with accounts = accounts |> bind ben ben_state; active = ben :: st.active })
+    | SelfDestruct(e) ->
+        let (e', st') = step_expr (e, st) in
+        CmdSt(SelfDestruct e', st')
+
     | Send(ercv,eamt) when is_val ercv -> 
         let (eamt', st') = step_expr (eamt, st) in
         CmdSt(Send(ercv,eamt'), st')
@@ -638,6 +679,7 @@ and step_cmd = function
       CmdSt(ProcCall(e_to',f,e_value,e_args), st')
 
     | ExecProcCall(c) -> (match step_cmd (CmdSt(c,st)) with
+      | Returned (vl, st1) when returned_too_few vl st1 -> Reverted returned_too_few_msg
       | St st
       | Returned (_, st) -> St (pop_frame st)
       | Reverted s -> Reverted s
@@ -751,14 +793,16 @@ let exec_tx_with (run : cmd -> sysstate -> exec_state) (tx: transaction) (st : s
     Error ("sender address " ^ tx.txsender ^ " has not sufficient balance")
   else if not (exists_account st tx.txto) && tx.txfun <> "constructor" then
     Error ("to address " ^ tx.txto ^ " does not exist")
-  else if (exists_account st tx.txto) && tx.txfun = "constructor" then
+  else if has_code st tx.txto && tx.txfun = "constructor" then
     Error ("calling constructor in already deployed contract at address " ^ tx.txto) 
   else try (
     let (sender_state : account_state) = 
       { (st.accounts tx.txsender) with balance = Z.sub (st.accounts tx.txsender).balance tx.txvalue } in
-    (* updates state of "to" address. If not created yet, deploys the contract *)
+    (* updates state of "to" address. A deploy transaction deploys the contract,
+       also at an address that already holds an account without code (e.g., one
+       that has received ETH before the deployment): its balance is kept *)
     let (to_state : account_state),(deploy : bool) = 
-      if exists_account st tx.txto 
+      if tx.txfun <> "constructor"
       then    { (st.accounts tx.txto) with balance = Z.add (st.accounts tx.txto).balance tx.txvalue }, 
               false (* deploy=false ==> cannot call constructor *) 
       else (match tx.txargs with 
@@ -767,7 +811,7 @@ let exec_tx_with (run : cmd -> sysstate -> exec_state) (tx: transaction) (st : s
               with Failure msg -> failwith ("exec_tx: cannot deploy contract: " ^ msg)
                  | ex -> failwith ("exec_tx: cannot deploy contract: " ^ Printexc.to_string ex)) in
             let c = fold_literals_contract c in
-            { balance=tx.txvalue; storage = init_storage c; code = Some c }, 
+            { balance = Z.add (lookup_balance tx.txto st) tx.txvalue; storage = init_storage c; code = Some c }, 
             true (* deploy=true ==> must call constructor *)
         | _ -> failwith "exec_tx: the first parameter of a deploy transaction must be the contract code")
     in
@@ -793,7 +837,7 @@ let exec_tx_with (run : cmd -> sysstate -> exec_state) (tx: transaction) (st : s
               |> bind tx.txto to_state; 
             callstack = st.callstack;
             blocknum = st.blocknum;
-            active = tx.txto :: st.active;
+            active = if List.mem tx.txto st.active then st.active else tx.txto :: st.active;
             stipend = None;
             checkpoints = [] }
       | Some (Proc(_,xl,c,_,m,_) as fd)
@@ -822,7 +866,7 @@ let exec_tx_with (run : cmd -> sysstate -> exec_state) (tx: transaction) (st : s
                         |> bind tx.txto to_state; 
                       callstack = fr' :: st.callstack;
                       blocknum = st.blocknum;
-                      active = if deploy then tx.txto :: st.active else st.active;
+                      active = if deploy && not (List.mem tx.txto st.active) then tx.txto :: st.active else st.active;
                       stipend = None;
                       checkpoints = [] } in
           try (match run c st' with
@@ -857,7 +901,7 @@ let exec_tx_list (txl : transaction list) (st : sysstate) =
 (******************************************************************************)
 
 let deploy_contract (tx : transaction) (src : string) (st : sysstate) : sysstate =
-  if exists_account st tx.txto then 
+  if has_code st tx.txto then 
     failwith ("deploy_contract: address " ^ tx.txto ^ " already bound in sysstate")
   else if tx.txfun <> "constructor" then
     failwith ("deploy_contract: deploying a contract must call the constructor")

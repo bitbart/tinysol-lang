@@ -682,6 +682,11 @@ let rec typecheck_cmd ?(ret : base_type list = []) (f : ide) (edl : enum_decl li
           | Ok(t_eamt) -> Error [TypeError(f,eamt,t_eamt,UintET)]
           | res -> typeckeck_result_from_expr_result res)
 
+    | SelfDestruct(e) -> (match typecheck_expr f edl vdl e with
+          | Ok(AddrET(true)) -> Ok() (* the beneficiary must be payable *)
+          | Ok(t_e) -> Error [TypeError(f,e,t_e,AddrET(true))]
+          | res -> typeckeck_result_from_expr_result res)
+
     | Req(e) -> (match typecheck_expr f edl vdl e with
           | Ok(BoolET) | Ok(BoolConstET _) -> Ok() 
           | Ok(te) -> Error [TypeError (f,e,te,BoolET)]
@@ -797,6 +802,7 @@ and mutability_of_cmd c (env : all_var_decls) =
   | Seq(c1,c2) -> join_mutability (mc c1) (mc c2)
   | If(e,c1,c2) -> join_mutability (me e) (join_mutability (mc c1) (mc c2))
   | Send(e1,e2) -> join_mutability NonPayable (join_mutability (me e1) (me e2)) 
+  | SelfDestruct(e) -> join_mutability NonPayable (me e)
   | Req(e) -> me e
   | Block(lvdl,c) -> mutability_of_cmd c (push_local_decls env lvdl)
   | ExecBlock(_) -> assert(false) (* should not happen at static time *)
@@ -840,10 +846,26 @@ let typecheck_fallback = function
       (if ret <> [] then Error [FallbackError "fallback function cannot return values"] else Ok ())
   | _ -> Ok ()
 
+(* selfdestruct in the constructor is not supported. In the EVM, since Cancun
+   (EIP-6780), a contract that self-destructs in the transaction that creates it
+   is deleted, while tinysol never deletes contracts *)
+let rec has_selfdestruct = function
+  | SelfDestruct _ -> true
+  | Seq(c1,c2) | If(_,c1,c2) -> has_selfdestruct c1 || has_selfdestruct c2
+  | Block(_,c) -> has_selfdestruct c
+  | _ -> false
+
+let typecheck_no_selfdestruct_in_constructor c =
+  if has_selfdestruct c
+  then Error [CallError ("constructor", "selfdestruct in the constructor is not supported")]
+  else Ok ()
+
 (* env: the environment of the contract (without local variables) *)
 let typecheck_fun (edl : enum_decl list) (env : all_var_decls) = function
   | Constr (al,c,m) ->
       no_dup_local_var_decls "constructor" al
+      >>
+      typecheck_no_selfdestruct_in_constructor c
       >>
       typecheck_local_decls "constructor" al
       >> 

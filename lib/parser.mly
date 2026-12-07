@@ -21,6 +21,10 @@ let small_int_lit (n : string) : int = match int_of_string_opt n with
 (* the branches of if are not wrapped in a block (blockify adds the needed blocks) *)
 let unblock = function Block([], c) -> c | c -> c
 
+(* the only call option other than value, in test statements *)
+let check_gas_opt (g : string) : unit =
+  if g <> "gas" then failwith ("unknown call option " ^ g)
+
 (* components of a destructuring assignment/declaration *)
 type decons_component = DEmpty | DVar of ide | DDecl of local_var_decl
 
@@ -102,6 +106,7 @@ let proc f al atl ret c = match Modifiers.split_attrs f atl with
 %token MSGVALUE
 %token BALANCE
 %token TRANSFER
+%token SELFDESTRUCT
 %token COLON
 %token QMARK
 %token VALUE
@@ -328,6 +333,7 @@ nonseq_cmd:
   | x = ID; LSQUARE; ek = expr; RSQUARE; ADDTAKES; ev = expr; CMDSEP; { MapW(x,ek,Add(MapR(Var x,ek),ev)) }
   | x = ID; LSQUARE; ek = expr; RSQUARE; SUBTAKES; ev = expr; CMDSEP; { MapW(x,ek,Sub(MapR(Var x,ek),ev)) }
   | rcv = expr; DOT; TRANSFER; LPAREN; amt=expr; RPAREN; CMDSEP; { Send(rcv,amt) }
+  | SELFDESTRUCT; LPAREN; e = expr; RPAREN; CMDSEP; { SelfDestruct(e) }
   | vd = local_var_decl; CMDSEP; { Decl(vd) }
   /* the placeholder _ in modifiers */
   | UNDERSCORE; CMDSEP; { Placeholder }
@@ -480,9 +486,19 @@ test_rhs:
   | NEW; c = ID; v = opt_weivalue; LPAREN; al = separated_list(ARGSEP, expr); RPAREN { RNew(c, v, al) }
 ;
 
+/* the options of a call in a test statement: {value: v}, {gas: g}, or both.
+   The gas limit is ignored: the interpreter never runs out of gas (the
+   semantics allows any call to run out of gas, see docs/semantics.md) */
+test_callopts:
+  | v = opt_weivalue { v }
+  | LBRACE; g = ID; COLON; expr; RBRACE { check_gas_opt g; IntConst Z.zero }
+  | LBRACE; VALUE; COLON; v = expr; ARGSEP; g = ID; COLON; expr; RBRACE { check_gas_opt g; v }
+  | LBRACE; g = ID; COLON; expr; ARGSEP; VALUE; COLON; v = expr; RBRACE { check_gas_opt g; v }
+;
+
 /* what may follow "target." in a statement */
 test_call_suffix:
-  | f = ID; v = opt_weivalue; LPAREN; al = separated_list(ARGSEP, expr); RPAREN; CMDSEP
+  | f = ID; v = test_callopts; LPAREN; al = separated_list(ARGSEP, expr); RPAREN; CMDSEP
     { fun t -> TCall(t, f, v, al) }
   | TRANSFER; LPAREN; amt = expr; RPAREN; CMDSEP
     { fun t -> TTransfer(t, amt) }

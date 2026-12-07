@@ -59,6 +59,7 @@ and vars_of_cmd = function
   | Seq(c1,c2) -> union (vars_of_cmd c1) (vars_of_cmd c2)
   | If(e,c1,c2) -> union (vars_of_expr e) (union (vars_of_cmd c1) (vars_of_cmd c2))
   | Send(e1,e2) -> union (vars_of_expr e1) (vars_of_expr e2)
+  | SelfDestruct(e) -> vars_of_expr e
   | Req(e) -> vars_of_expr e    
   | Return(el) -> List.fold_left (fun acc e -> union  acc (vars_of_expr e)) [] el               
   | Block(_,c) -> vars_of_cmd c
@@ -177,6 +178,7 @@ and string_of_cmd = function
   | Seq(c1,c2) -> string_of_cmd c1 ^ " " ^ string_of_cmd c2
   | If(e,c1,c2) -> "if (" ^ string_of_expr e ^ ") { " ^ string_of_cmd c1 ^ " } else { " ^ string_of_cmd c2 ^ " }"
   | Send(e1,e2) -> string_of_expr e1 ^ ".transfer(" ^ (string_of_expr e2) ^ ");"
+  | SelfDestruct(e) -> "selfdestruct(" ^ string_of_expr e ^ ");"
   | Req(e) -> "require " ^ string_of_expr e ^ ";"
   | Return el -> "return " ^ string_of_expr_list el ^ ";"
   | Block(vdl,c) -> "{" 

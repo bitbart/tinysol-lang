@@ -64,6 +64,8 @@ and cmd =
   | Seq of cmd * cmd                    (* Sequencing *)
   | If of expr * cmd * cmd              (* Conditional command *)
   | Send of expr * expr                 (* send(e1,e2) transfers e2 wei to e1 *)
+  | SelfDestruct of expr                (* selfdestruct(e) sends the whole balance to e, without
+                                           executing its code, and ends the call frame *)
   | Req of expr                         (* require(e) reverts if e is false *) 
   | Block of local_var_decl list * cmd  (* block with declarations *)
   | ExecBlock of cmd                    (* Runtime only: c is the cmd being reduced *)
